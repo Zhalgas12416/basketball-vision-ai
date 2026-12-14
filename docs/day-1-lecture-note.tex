@@ -1,0 +1,417 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,textwidth=410pt,textheight=625pt,top=89pt,headsep=18pt,footskip=29pt]{geometry}
+\usepackage{amsmath,amssymb,amsthm,tikz,booktabs,fancyhdr}
+\usepackage[hidelinks,pdftitle={Day 1 Lecture Note},pdfsubject={Basketball computer vision: from pixels to court coordinates}]{hyperref}
+\pagestyle{fancy}\fancyhf{}\fancyhead[C]{\small BASKETBALL COMPUTER VISION \quad DAY 1 LECTURE NOTE}\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0pt}\setlength{\headheight}{14pt}
+\setlength{\parindent}{14pt}\setlength{\parskip}{2pt}
+\renewcommand{\baselinestretch}{1.06}
+\raggedbottom
+\definecolor{term}{RGB}{185,17,19}
+\newcommand{\key}[1]{\textcolor{term}{#1}}
+\newcommand{\R}{\mathbb R}
+\newcommand{\T}{^{\mathsf T}}
+\newcommand{\mat}[1]{\begin{bmatrix}#1\end{bmatrix}}
+\newcommand{\sct}[1]{\refstepcounter{section}\pdfbookmark[1]{\thesection. #1}{s\thesection}\begin{center}\textsc{\thesection. #1}\end{center}}
+\newcommand{\sub}[2]{\par\medskip\noindent\textbf{#2.}\enspace}
+\theoremstyle{definition}
+\newtheorem{defn}{Definition}[section]
+\newtheorem{ex}[defn]{Example}\newtheorem{prop}[defn]{Proposition}
+\newtheorem{rem}[defn]{Remark}\newtheorem{exer}[defn]{Exercise}
+\begin{document}
+\thispagestyle{plain}
+\begin{center}
+\textbf{DAY 1 LECTURE NOTE}\\[4pt]
+\textbf{BASKETBALL COMPUTER VISION}\\[3pt]
+\textbf{FROM PIXELS TO COURT COORDINATES}\\[14pt]
+{\small\texttt{basketball-vision-ai}}
+\end{center}
+\medskip
+\noindent\textbf{Goals of this lecture}
+\begin{enumerate}\setlength{\itemsep}{0pt}
+\item Relate the dimensions of a video frame to indexing and memory.
+\item Distinguish a position from a displacement and estimate image velocity.
+\item Derive perspective projection and explain the loss of depth information.
+\item Derive a court homography and decide when a calibration is credible.
+\end{enumerate}
+\noindent\textbf{The problem.} A player plants a foot on the floor. We can record the pixel at which the shoe meets the floor. How can we find the corresponding point on the court in metres? What changes if the pixel marks a ball in midair?
+
+\sct{Images and coordinates}
+\begin{defn}
+An 8-bit \key{RGB image} of height $H$ and width $W$ is an array
+\[
+ I\in\{0,1,\ldots,255\}^{H\times W\times3}.
+\]
+In height--width--channel order, $I[v,u,:]$ gives the three colour values in row $v$ and column $u$. The pixel has image coordinates $(u,v)$.
+\end{defn}
+\begin{ex}
+The reference frame at $7.000$ s in recording 2 has resolution $2880\times1800$. Its shape is $(1800,2880,3)$. Its bottom-right pixel is $(2879,1799)$ and the corresponding array entry is $I[1799,2879,:]$.
+\end{ex}
+\sub{1}{Changing the origin}Put the Cartesian origin at the bottom-left pixel centre. Keep the same pixel units, with $x$ increasing rightwards and $y$ upwards. Since the final row has index $H-1$,
+\[
+             x=u,\qquad y=H-1-v.
+\]
+Thus $I[500,2000,:]$ corresponds to $(u,v)=(2000,500)$ and $(x,y)=(2000,1299)$. The indices are already zero-based. Only the dimension $H$ needs the subtraction of one.
+\begin{exer}
+For this frame, find the image and Cartesian coordinates of the pixel at $I[300,2500,:]$. What is the shape of that entry?
+\end{exer}
+
+\newpage
+\sct{Storage, resolution and precision}
+\begin{prop}
+A densely packed image with $C$ channels and $b$ bits per channel occupies $M=HWCb/8$ bytes. If both spatial dimensions are multiplied by $s$ and the new bit depth is $b'$, the storage ratio is
+\[
+             \frac{M'}{M}=s^2\frac{b'}{b}.
+\]
+\end{prop}
+\begin{proof}
+Each of the $HW$ pixels contains $C$ values, each of size $b/8$ bytes. Substitute $sH,sW,b'$ in the same expression and cancel common factors. We assume integer output dimensions and unchanged channel count.
+\end{proof}
+\begin{ex}
+For one RGB frame, $1800\cdot2880\cdot3=15\,552\,000$ values. Each unsigned 8-bit integer takes one byte. Here $1$ MB means $10^6$ bytes.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Resolution & Bits per value & Size (MB) & Relative size\\\midrule
+$2880\times1800$ & 8 &15.552&100\%\\
+$1440\times900$ & 8 &3.888&25\%\\
+$1440\times900$ & 16 &7.776&50\%\\
+$1440\times900$ & 32 &15.552&100\%\\\bottomrule
+\end{tabular}
+\end{center}
+Halving both axes leaves a quarter of the pixels. Converting these to 32-bit floats multiplies the storage per value by four. The two effects cancel.
+\end{ex}
+\begin{rem}
+Ten seconds at 60 frames per second would take $600(15.552)=9331.2$ MB if all decoded RGB frames were kept at once. For an 8 GB GPU, process frames in small groups. Model weights, intermediate tensors and temporary copies also occupy memory. The compressed file size measures something different.
+\end{rem}
+\sub{1}{Small objects}A $12\times12$ ball box becomes $6\times6$ at half resolution. A $100\times300$ player box still contains $7500$ pixels. Both lose the same fraction, but only 36 pixels remain in the ball box.
+\begin{ex}
+Consider \key{area averaging} in one channel. A $2\times2$ block containing one bright ball pixel and three darker floor pixels gives
+\[
+\mat{200&40\\40&40}\ \longmapsto\ \frac{200+40+40+40}{4}=80.
+\]
+The contrast against the floor falls from $160$ to $40$. This helps explain why a small ball can disappear during resizing.
+\end{ex}
+\begin{exer}
+Suppose a detector requires a ball width of at least 8 pixels. The width starts at 12 pixels. Find the smallest uniform scale $s$, the new frame resolution and the fraction of storage saved at the same bit depth.
+\end{exer}
+
+\newpage
+\sct{Affine transformations and homogeneous coordinates}
+\begin{defn}
+An \key{affine transformation} of the plane has the form $T(p)=Ap+b$, where $A\in\R^{2\times2}$ and $p,b\in\R^{2\times1}$. The vector $b$ specifies a translation. For a linear transformation, $T(0)=0$.
+\end{defn}
+\begin{ex}
+The change from image axes to the Cartesian pixel axes of Section 1 is
+\[
+ \mat{x\\y}=\mat{1&0\\0&-1}\mat{u\\v}+\mat{0\\1799}.
+\]
+The reflection reverses the vertical direction. The translation moves the origin. Since $(0,0)$ maps to $(0,1799)$, a $2\times2$ matrix alone cannot implement the change.
+\end{ex}
+\begin{defn}
+A finite point $(x,y)$ has \key{homogeneous coordinates} $(wx,wy,w)\T$ for any $w\ne0$. Two nonzero triples represent the same projective point when one is a nonzero multiple of the other. Write $\sim$ for this equivalence.
+\[
+ (2,3,1)\T\sim(4,6,2)\T,\qquad
+ \pi(a,b,w)=(a/w,b/w),\quad w\ne0 .
+\]
+The map $\pi$ converts a homogeneous triple back to ordinary coordinates.
+\end{defn}
+\sub{1}{Embedding the translation}Choose $w=1$ for each finite position. Then
+\[
+\underbrace{\mat{A&b\\0\ \ 0&1}}_{3\times3}
+\underbrace{\mat{p\\1}}_{3\times1}
+=\mat{Ap+b\\1},\qquad
+\mat{1&0&0\\0&-1&1799\\0&0&1}
+\mat{u\\v\\1}=\mat{u\\1799-v\\1}.
+\]
+The image origin lifts to $(0,0,1)\T$, a nonzero vector. The enlarged matrix still maps the three-dimensional zero vector to zero.
+
+\begin{prop}
+Two positions transformed by the same affine map have displacement $A(p_2-p_1)$.
+\end{prop}
+\begin{proof}
+Subtract the transformed positions. The two copies of $b$ cancel. Equivalently, subtract the two representatives with last coordinate 1. Their difference is $(\Delta x,\Delta y,0)\T$, so the translation column is multiplied by zero.
+\end{proof}
+\begin{ex}
+A ball moves from $(800,600)$ to $(820,550)$. Its displacement in image axes is $(20,-50)$. In Cartesian pixel axes it is $(20,50)$. Both endpoints receive the same vertical translation of 1799 pixels.
+\end{ex}
+\begin{exer}
+Let $T(x,y)=(2x+100,2y+500)$. Write its homogeneous matrix and apply it to $(20,50,1)\T$ and $(20,50,0)\T$. Explain the difference.
+\end{exer}
+
+\newpage
+\sct{Motion in a video}
+\begin{defn}
+Let $p_i=(u_i,v_i)\T$ be the observed centre of the ball at time $t_i$ in seconds. For $t_2>t_1$ its \key{average image velocity} is
+\[
+ \bar v=\frac{p_2-p_1}{t_2-t_1}\quad\text{pixels per second}.
+\]
+If the frame rate is constant at $f$ frames per second, observations at indices $i$ and $j$ are separated by $(j-i)/f$ seconds.
+\end{defn}
+\begin{ex}
+At 60 frames per second we observe a ball at $(200,500)$ in frame 100 and $(230,440)$ in frame 103. Three intervals have elapsed.
+\[
+ \Delta t=\frac{103-100}{60}=0.05\text{ s},\qquad
+ \bar v=\frac{(30,-60)\T}{0.05}=(600,-1200)\T .
+\]
+The ball moves right and up in the image. Missing detections in frames 101 and 102 do not shorten the elapsed time.
+\end{ex}
+\sub{1}{Variable frame rate}Consider a second recording with the same endpoint coordinates but different presentation times.
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}\toprule
+Frame &100&101&102&103\\
+Timestamp (s)&1.000&1.015&1.040&1.060\\\bottomrule
+\end{tabular}
+\end{center}
+The velocity becomes $(30,-60)\T/0.060=(500,-1000)\T$ pixels per second. Assuming 60 fps overestimates its magnitude by $20\%$. Record timestamps as well as frame IDs. The game clock may stop while the recording continues.
+
+\sub{2}{Camera movement}Consider a simplified camera model with a fixed linear part $A$ and a translation $b_i$ that varies with time. Then
+\[
+ q_i=Ap_i+b_i,\qquad
+ q_2-q_1=A(p_2-p_1)+(b_2-b_1).
+\]
+Even a stationary object can acquire apparent velocity. A shift of $(-15,0)$ pixels in one interval at 60 fps gives $(-900,0)$ pixels per second.
+\begin{rem}
+A real pan can change the entire projection. Check fixed floor markings before reusing one calibration. In recording 2, the sampled views from 7 to 17 s looked stable. Recording 3 included a pan. A screen recording can also contain repeated frames.
+\end{rem}
+\begin{exer}
+A player moves 18 pixels right in the image over three intervals at 60 fps. Fixed floor markings move 6 pixels right over the same period. Assuming a shared translation, estimate the corrected horizontal velocity.
+\end{exer}
+
+\newpage
+\sct{The pinhole camera}
+\sub{1}{From a point to a ray}Place the origin at the camera centre $O$. Let $Z_c$ increase along the optical axis, $X_c$ to the right and $Y_c$ downwards. Consider a point $P=(X_c,Y_c,Z_c)\T$ with $Z_c>0$. We draw a virtual image plane at depth $f>0$ in front of the camera.
+\begin{center}
+\begin{tikzpicture}[x=1.06cm,y=.91cm,>=stealth]
+\draw[->] (-.3,0)--(9,0)node[right]{$Z_c$};
+\draw[->] (0,.6)--(0,-2.6)node[below]{$Y_c$};
+\draw[thick] (3,.5)--(3,-1.5);
+\draw[dashed] (7.5,0)--(7.5,-2.25);
+\draw[thick] (0,0)--(7.5,-2.25);
+\fill (0,0) circle (1.7pt)node[above left]{$O$};
+\fill[term] (3,-.9) circle(2pt)node[below right]{$p$};
+\fill (7.5,-2.25) circle(1.8pt)node[right]{$P$};
+\draw[<->] (0,.33)--(3,.33)node[midway,above]{$f$};
+\node[above] at (7.5,0) {$Z_c$};
+\node[left] at (3,-.57) {$y$};
+\node[right] at (7.5,-1.1) {$Y_c$};
+\node[below] at (3,-1.6) {\small image plane};
+\end{tikzpicture}
+
+{\small\textsc{Figure 1.} Side view in the $Y_cZ_c$-plane. The two triangles share a ray.}
+\end{center}
+\begin{prop}
+The physical coordinates on the virtual image plane are $x=fX_c/Z_c$ and $y=fY_c/Z_c$, measured from the optical axis.
+\end{prop}
+\begin{proof}
+The two right triangles in Figure 1 are similar. Hence $y/f=Y_c/Z_c$. The same argument in the horizontal plane gives $x/f=X_c/Z_c$.
+\end{proof}
+\sub{2}{From lengths to pixels}Let $d_x,d_y$ be the physical widths and heights of a pixel on the image plane. Set $f_x=f/d_x$ and $f_y=f/d_y$. The optical axis meets the image at the \key{principal point} $(c_x,c_y)$. Assuming zero skew and negligible lens distortion, the pixel coordinates are
+\[
+ u=f_x\frac{X_c}{Z_c}+c_x,\qquad v=f_y\frac{Y_c}{Z_c}+c_y .
+\]
+\begin{ex}
+A vertical segment of height $L$ parallel to the image plane has apparent height $f_yL/Z_c$. For $L=2$ m and $f_y=1000$ pixels, depths of 5 m and 10 m yield heights of 400 and 200 pixels. One constant pixels-per-metre ratio fails across these depths.
+\end{ex}
+\begin{exer}
+A 2 m segment now appears 250 pixels tall. Under the same assumptions, find its depth. Why must the two endpoints have equal depth for this calculation?
+\end{exer}
+\newpage
+\begingroup
+\setlength{\abovedisplayskip}{5pt}\setlength{\belowdisplayskip}{5pt}
+\sct{Perspective division and loss of depth}
+\begin{defn}
+The \key{intrinsic matrix} $K$ collects the camera's focal lengths in pixels and the principal point. In the zero-skew model,
+\[
+\underbrace{\mat{f_x&0&c_x\\0&f_y&c_y\\0&0&1}}_{K\ (3\times3)}
+\underbrace{\mat{X_c\\Y_c\\Z_c}}_{P_c\ (3\times1)}
+=\mat{f_xX_c+c_xZ_c\\f_yY_c+c_yZ_c\\Z_c}
+=Z_c\mat{u\\v\\1}.
+\]
+Divide all three entries by $Z_c$ to obtain $(u,v,1)\T$. This operation is called \key{perspective division}.
+\end{defn}
+\begin{ex}
+Take $f_x=f_y=1000$ and $c_x=c_y=0$. The two camera positions below give the same pixel.
+\[
+\begin{aligned}
+(2,4,5)\T &\ \xrightarrow{K}\ (2000,4000,5)\T
+                 \ \xrightarrow{\pi}\ (400,800)\T,\\
+(4,8,10)\T &\ \xrightarrow{K}\ (4000,8000,10)\T
+                 \ \xrightarrow{\pi}\ (400,800)\T .
+\end{aligned}
+\]
+\end{ex}
+\begin{prop}
+With known $K$, a pixel fixes a viewing ray. Its depth along the optical axis remains unknown.
+\end{prop}
+\begin{proof}
+Since $\det K=f_xf_y>0$, multiply $KP_c=Z_c(u,v,1)\T$ by $K^{-1}$ to get
+\[
+P_c=Z_cK^{-1}\mat{u\\v\\1}
+=Z_c\mat{(u-c_x)/f_x\\(v-c_y)/f_y\\1}.
+\]
+Every positive $Z_c$ yields the same pixel. In the example, the possible positions are $Z_c(0.4,0.8,1)\T$. Thus the inverse matrix recovers a direction with third component one. Perspective division discarded the scale.
+\end{proof}
+\sub{1}{A constraint supplied by the court}A calibrated camera ray through a grounded foot intersects the known floor plane at one point, provided the ray meets the plane in front of the camera. The additional constraint selects a depth.
+
+For a ball in the air, the ray usually continues beyond the ball before hitting the floor. This intersection can be far from the spot directly beneath the ball.
+\par\smallskip
+\noindent\hfil\begin{tikzpicture}[x=1cm,y=.78cm,font=\small]
+\draw (-.3,0)--(10.3,0) node[right]{floor};
+\draw (0,2.3)node[left]{camera}--(9,0);
+\fill(0,2.3)circle(1.6pt);
+\fill[term](5,1.0222)circle(2.5pt)node[above=2pt]{ball};
+\draw[dashed](5,1.0222)--(5,0);
+\fill(5,0)circle(1.5pt)node[below]{directly below};
+\fill(9,0)circle(1.5pt)node[below]{ray intersection};
+\end{tikzpicture}\hfil\par
+\begin{exer}
+A ball and a floor marking project to the same pixel. If their camera depths are 6 m and 9 m, respectively, express the ball's camera position as a multiple of the marking's camera position.
+\end{exer}
+
+\newpage
+\endgroup
+\sct{From the court plane to a homography}
+\sub{1}{Extrinsic parameters}Choose a world coordinate system with the floor at $Z=0$. A rotation $R=[r_1\ r_2\ r_3]$ and translation $t$ express the world point $P_w=(X,Y,Z)\T$ in camera coordinates. Combining this change of frame with Section 6 gives
+\[
+ P_c=RP_w+t,\qquad
+ Z_c\mat{u\\v\\1}
+ =\underbrace{K}_{3\times3}
+ \underbrace{\begin{bmatrix}r_1&r_2&r_3&t\end{bmatrix}}_{3\times4}
+ \underbrace{\mat{X\\Y\\Z\\1}}_{4\times1}.
+\]
+\begin{prop}
+For a camera centre off the court plane, the ideal image of the floor is related to its world coordinates by a nonsingular $3\times3$ \key{homography}.
+\end{prop}
+\begin{proof}
+Substitute $Z=0$. The term $r_3Z$ vanishes. The remaining terms give
+\[
+  Z_c\mat{u\\v\\1}
+  =\underbrace{K\begin{bmatrix}r_1&r_2&t\end{bmatrix}}_{H_{\rm court\to image}}
+  \mat{X\\Y\\1}.
+\]
+The first two rotation columns span the floor directions. If $t$ lay in this span, some floor point would map to the camera centre $P_c=0$. The assumption excludes this case, so the three columns are independent. Since $K$ is invertible, their product with $K$ is also invertible.
+\end{proof}
+\sub{2}{Perspective on the floor}Write $H=H_{\rm court\to image}=(h_{ij})$. After division by the last component $d=h_{31}X+h_{32}Y+h_{33}\ne0$,
+\[
+ u=\frac{h_{11}X+h_{12}Y+h_{13}}{d},\qquad
+ v=\frac{h_{21}X+h_{22}Y+h_{23}}{d}.
+\]
+A varying denominator allows the image scale to depend on position. For the inverse problem, recover a floor location using $(X,Y)\T=\pi(H^{-1}(u,v,1)\T)$.
+
+\begin{rem}
+Two parallel lines $p_i+\lambda a$ share direction $a$. An invertible affine map sends both directions to $Aa$, so they stay parallel. An angled camera can show parallel sidelines converging. An ideal overhead view with the image plane parallel to the floor has constant floor depth and admits an affine mapping.
+\end{rem}
+\begin{exer}
+A court-to-image matrix is $H=\left[\begin{smallmatrix}100&0&0\\0&100&0\\0&1&1\end{smallmatrix}\right]$. Project $(2,1)$ and $(2,3)$. Why does the horizontal pixel coordinate change even though $X$ is fixed?
+\end{exer}
+\newpage
+\sct{Four correspondences and eight degrees of freedom}
+\begin{prop}
+A general planar homography has eight degrees of freedom.
+\end{prop}
+\begin{proof}
+A nonsingular $3\times3$ matrix has nine entries. For any nonzero scalar $\lambda$, $\pi(\lambda Hp)=\pi(Hp)$ whenever the image is finite. The common multiplier cancels from both fractions. Removing that one scale leaves eight independent parameters.
+\end{proof}
+\begin{rem}
+If $h_{33}\ne0$, divide the whole matrix by $h_{33}$ to set this entry to 1. This is a choice of scale. If $h_{33}=0$, use a different nonzero entry or a homogeneous system.
+\end{rem}
+\sub{1}{Building the linear equations}With $h_{33}=1$, let the unknown column be
+\[
+ \mathbf h=(h_{11},h_{12},h_{13},h_{21},h_{22},h_{23},h_{31},h_{32})\T.
+\]
+For a known correspondence $(X,Y)\leftrightarrow(u,v)$, multiply through by the common denominator in Section 7. Move all unknowns to the left.
+\[
+\begin{aligned}
+ Xh_{11}+Yh_{12}+h_{13}-uXh_{31}-uYh_{32}&=u,\\
+ Xh_{21}+Yh_{22}+h_{23}-vXh_{31}-vYh_{32}&=v .
+\end{aligned}
+\]
+Hence each pair contributes two rows to $A\mathbf h=b$.
+\[
+\underbrace{\mat{X&Y&1&0&0&0&-uX&-uY\\
+0&0&0&X&Y&1&-vX&-vY}}_{2\times8}
+\underbrace{\mathbf h}_{8\times1}
+=\underbrace{\mat{u\\v}}_{2\times1}.
+\]
+Stacking $N$ pairs gives $A\in\R^{2N\times8}$. Four pairs supply eight equations. A unique solution in this square system requires $\operatorname{rank}(A)=8$.
+
+\sub{2}{Degenerate landmarks}For four exact pairs, choose distinct points with no three collinear in either plane. Points spread over the visible court generally give better numerical stability than a tight cluster.
+\begin{ex}
+If every landmark lies on the baseline $Y=0$, columns 2, 5 and 8 vanish. Thus $\operatorname{rank}(A)\le5$. Even a thousand such points cannot determine the three missing coefficients. The rank of this fitting matrix is a separate question from whether $\operatorname{rank}(H)=3$.
+\end{ex}
+\noindent\hfil\begin{tikzpicture}[x=.92cm,y=.92cm,font=\small]
+\foreach \x/\lab in {0/All collinear,4.7/Three collinear,9.4/General position}{
+\begin{scope}[shift={(\x,0)}]
+\draw[thin](0,0)rectangle(3.3,1.5);
+\node[below] at (1.65,-.15) {\lab};
+\end{scope}}
+\foreach \p in {(0,0),(1.1,0),(2.2,0),(3.3,0),(4.7,0),(6.35,0),(8,0),(8,1.5),(9.4,0),(9.4,1.5),(12.7,0),(12.7,1.5)}
+\fill[term]\p circle(2.3pt);
+\end{tikzpicture}\hfil\par
+\begin{exer}
+Suppose four pairs yield eight equations but $\operatorname{rank}(A)=7$. If one solution exists, how many others exist? Explain using the null space.
+\end{exer}
+
+\newpage
+\sct{Calibration with imperfect measurements}
+\begin{ex}
+No single value satisfies $x=2$, $x=3$ and $x=4$. A natural compromise minimizes the sum of squared residuals
+\[
+ E(x)=(x-2)^2+(x-3)^2+(x-4)^2 .
+\]
+Since $E'(x)=6x-18$ and $E''(x)=6>0$, the unique minimizer is $x=3$.
+\end{ex}
+\sub{1}{From one unknown to eight}Six correspondences give twelve equations. Small clicking errors usually make them inconsistent. The \key{least squares} estimate minimizes the squared length of the residual vector.
+\[
+\underbrace{r}_{12\times1}=
+\underbrace{A}_{12\times8}\underbrace{\mathbf h}_{8\times1}
+-\underbrace{b}_{12\times1},\qquad
+\widehat{\mathbf h}=\arg\min_{\mathbf h}\|A\mathbf h-b\|_2^2 .
+\]
+The residuals here come from equations after clearing denominators. To assess error in pixels, project each held-out court point $P_i=(X_i,Y_i,1)\T$ and compare the prediction with its measured pixel $p_i=(u_i,v_i)\T$.
+\[
+             e_i=\|\pi(\widehat H P_i)-p_i\|_2.
+\]
+For example, $(403,796)$ versus $(400,800)$ gives $e_i=\sqrt{3^2+(-4)^2}=5$ pixels.
+\begin{rem}
+Four accurate-looking clicks can give zero fitting error even if one click is wrong. Additional well-spread, correctly matched points can reduce sensitivity to independent random errors. A repeated 10-pixel offset in every click introduces a systematic bias. Check landmarks excluded from the fit.
+\end{rem}
+\sub{2}{Which court dimensions?}If the four corners of a $24\times13$ m court are assigned the coordinates of a $28\times15$ m court, the recovered coordinates relative to the same corner satisfy
+\[
+ \widehat X=\tfrac{28}{24}X,\qquad \widehat Y=\tfrac{15}{13}Y .
+\]
+A true horizontal distance of 6 m becomes 7 m. The corners can still match exactly. A single view without a known scale cannot distinguish a court from a uniformly enlarged copy viewed from proportionally farther away.
+
+Use measured dimensions or verified landmark coordinates for the venue. With only four corners and no dimensions, use a unit square to report fractions along each axis. Its distances need not preserve physical length ratios.
+\begin{exer}
+A player moves from $(0.2,0.4)$ to $(0.5,0.8)$ in normalized court coordinates. For a verified $28\times15$ m floor, find the displacement in metres and its length. What can you report if both dimensions are unknown?
+\end{exer}
+
+\newpage
+\sct{Solutions and a final check}
+\newcommand{\answer}[1]{\par\smallskip\noindent\textbf{Exercise #1.}\enspace}
+\answer{1.3}Row 300, column 2500 gives $(u,v)=(2500,300)$. Thus $(x,y)=(2500,1799-300)=(2500,1499)$. The three RGB values have shape \texttt{(3,)}.
+\answer{2.5}The inequality $12s\ge8$ gives $s_{\min}=2/3$. The new resolution is $1920\times1200$, with $4/9$ of the original storage. The saving is $5/9$, approximately $55.56\%$. The eight-pixel threshold was hypothetical.
+\answer{3.6}The required matrix and outputs are
+\[
+ \mat{2&0&100\\0&2&500\\0&0&1}
+ \mat{20&20\\50&50\\1&0}
+ =\mat{140&40\\600&100\\1&0}.
+\]
+The first column is a position. The second is a displacement, so the translation column contributes zero.
+\answer{4.4}The elapsed time is $3/60=0.05$ s. Remove the shared camera shift before dividing by time. The corrected velocity is $(18-6)/0.05=240$ pixels/s to the right.
+\answer{5.3}The depth is $1000\cdot2/250=8$ m. With unequal endpoint depths, the vertical projection contains $Y_2/Z_2-Y_1/Z_1$, so the two terms cannot generally share one depth factor.
+\answer{6.4}Both points lie on the same camera ray. The ball's camera position is $6/9=2/3$ times the marking's position. The pixel alone does not reveal either depth.
+\answer{7.3}The homogeneous results are $(200,100,2)\T$ and $(200,300,4)\T$. After division they yield $(100,50)$ and $(50,75)$ pixels. The denominator $Y+1$ doubles.
+\answer{8.4}The nullity is $8-7=1$. Choose a nonzero vector $n$ in the null space. If $\mathbf h_0$ solves the system, so does $\mathbf h_0+\lambda n$ for every real $\lambda$. There are infinitely many solutions.
+\answer{9.3}The displacement is $(28\cdot0.3,15\cdot0.4)=(8.4,6)$ m. The length is approximately $10.32$ m. With unknown dimensions, report the fractions $(0.3,0.4)$ and leave the metric distance unspecified.
+\par\bigskip
+\noindent\textbf{Final check.} For a known court-to-image $H$, arrange $N$ court points as rows. Appending a column of ones and multiplying on the right by $H\T$ applies the same column-vector formula to every row.
+\[
+ P_{N\times2}\ \xrightarrow{\text{append ones}}\ P_{h,N\times3}
+ \ \xrightarrow{\ \times H\T\ }\ Q_{h,N\times3}
+ \ \xrightarrow{\text{divide each row by its last entry}}\ Q_{N\times2}.
+\]
+A zero denominator gives no finite pixel. A very small denominator relative to the row's scale can amplify measurement errors.
+\end{document}
