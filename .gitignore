@@ -1,0 +1,34 @@
+# Keep local footage, stills, annotations and derived data off GitHub.
+/data/*
+!/data/README.md
+/outputs/
+/runs/
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.[aA][vV][iI]
+*.[mM][kK][vV]
+*.[wW][eE][bB][mM]
+*.parquet
+
+# Python and editor files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local credentials and downloaded model weights
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/weights/
+*.pt
+*.pth
+*.safetensors
+*.onnx
