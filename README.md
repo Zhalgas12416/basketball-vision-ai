@@ -28,6 +28,24 @@ mkdir -p data/raw_clips data/reference data/cache
 ffmpeg -version
 ```
 
+## Day 1 practice
+
+Open [the projection exercise](practice/day_01.py) next to Exercise 7.3 in
+the [lecture note](docs/day-1-lecture-note.tex). The two court positions
+have the same X coordinate. Predict whether their horizontal pixel
+coordinates will match. Fill in one expression, save and run again.
+
+Use Python 3.12 with NumPy. For a fresh virtual environment, install
+NumPy with its own interpreter before the first run.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install numpy
+.\.venv\Scripts\python.exe .\practice\day_01.py
+```
+
+On macOS or Linux use `.venv/bin/python` and `practice/day_01.py`.
+The examples use a synthetic homography and need no footage.
+
 ## What belongs in Git
 
 Commit source files, tests, configuration without secrets and short experiment notes. Keep recordings, frames, annotations, model weights and generated results on your machine. The ignore rules exclude the contents of `data/` except for its README.
