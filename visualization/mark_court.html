@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Frame annotation · Basketball Vision AI</title>
+<style>
+  :root { color-scheme:dark; --ink:#0a1722; --panel:#102331; --line:#294350;
+    --muted:#a1b9c7; --fit:#49dfd3; --check:#ffcf62; --white:#eff9fa }
+  * { box-sizing:border-box }
+  body { margin:0 auto; padding:24px 3vw 40px; max-width:1620px; color:var(--white);
+    background:var(--ink); font:14px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  header, nav, .bar, .pair { display:flex; align-items:center; gap:12px }
+  header, .bar { justify-content:space-between; flex-wrap:wrap }
+  header { margin-bottom:20px }
+  nav { flex-wrap:wrap }
+  h1, h2, p { margin:0 }
+  h1 { font-size:24px; letter-spacing:-.6px; font-weight:650 }
+  h2 { font-size:15px; font-weight:650 }
+  small { font-size:10px; font-weight:750; letter-spacing:1.9px; color:var(--fit) }
+  p, label, th { font-size:13px; color:var(--muted) }
+  input, select, button { background:#0b1b27; font:inherit; color:var(--white);
+    border:1px solid #385463; border-radius:6px; padding:8px 10px; min-width:0 }
+  input, select { width:100%; font-size:14px }
+  button { cursor:pointer; font-weight:600 }
+  button:hover, :focus-visible { outline:2px solid var(--fit); outline-offset:1px }
+  .primary, .badge { background:var(--fit); color:var(--ink); border-color:transparent }
+  .check { color:var(--check) }
+  .fit { color:var(--fit) }
+  main { display:grid; grid-template-columns:minmax(0,1fr) 292px; align-items:start; gap:16px }
+  section, aside { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden }
+  .bar, .hint { padding:13px 18px }
+  .hint { border-top:1px solid var(--line) }
+  #empty { display:grid; place-items:center; gap:10px; align-content:center; min-height:370px;
+    margin:0 16px 16px; border:1px dashed #426476; border-radius:8px; padding:25px; text-align:center; background:var(--ink) }
+  #empty[hidden], #stage[hidden] { display:none }
+  #stage { position:relative; cursor:crosshair; user-select:none }
+  #photo { width:100%; display:block }
+  #zoom { position:absolute; pointer-events:none; border:2px solid white; border-radius:50%;
+    width:min(132px,33%); height:auto; box-shadow:0 3px 15px #0009 }
+  #markers, #boxes { pointer-events:none }
+  #stage.drawing { touch-action:none }
+  #stage.drawing #markers, #stage:not(.drawing) #boxes { display:none }
+  #tools { margin-bottom:14px; flex-wrap:wrap }
+  #tools [aria-pressed=true] { color:var(--fit); border-color:var(--fit); background:#163639 }
+  .box { position:absolute; border:2px solid var(--fit); box-shadow:0 0 0 1px #08101b }
+  .box.focus { border-color:var(--check) }
+  .box span { position:absolute; left:-2px; top:-2px; padding:1px 4px; background:var(--fit);
+    font-size:12px; font-weight:700; color:var(--ink); white-space:nowrap }
+  .box.focus span { background:var(--check) }
+  #seedRows td:nth-child(2) { width:auto }
+  #seedRows td:first-child { width:16%; overflow-wrap:anywhere }
+  #seedRows .invalid input { border-color:var(--check) }
+  .badge { padding:0; width:24px; height:24px; font:700 12px system-ui; border-radius:50%; border:2px solid var(--ink) }
+  .badge.held { background:var(--check) }
+  #markers button { position:absolute; transform:translate(-50%,-50%); pointer-events:auto }
+  .active { outline:2px solid white; outline-offset:1px }
+  aside { padding:17px; display:grid; gap:13px }
+  aside input { display:block; margin-top:4px }
+  .pair > label { flex:1 }
+  hr { width:100%; border:none; border-top:1px solid var(--line); margin:3px 0 }
+  #plan { width:100%; height:112px; display:block }
+  #status { min-height:40px; padding:10px 2px; color:var(--muted) }
+  #status.error { color:var(--check) }
+  .scroll { overflow:auto }
+  table { width:100%; min-width:675px; border-collapse:collapse }
+  td, th { text-align:left; border-top:1px solid var(--line); padding:7px }
+  th { font-weight:500 }
+  td:first-child, th:first-child { padding-left:17px; width:50px }
+  td:last-child { width:56px }
+  td:nth-child(2) { width:28% }
+  td:nth-child(7) { width:110px }
+  tr.selected { background:#1a3c4b }
+  .remove { color:var(--muted); border:none; background:none; font-size:20px; padding:2px 8px }
+  @media(max-width:820px) {
+    main { grid-template-columns:minmax(0,1fr) }
+    nav { flex-wrap:wrap; gap:8px }
+    #empty { min-height:230px }
+  }
+</style>
+<header>
+  <div><small>BASKETBALL VISION AI</small><h1>Frame annotation</h1></div>
+  <nav>
+    <input hidden id="imageFile" type="file" accept="image/png,image/jpeg,image/webp">
+    <input hidden id="jsonFile" type="file" accept=".json,application/json">
+    <button id="open">Open frame</button>
+    <button id="load">Load JSON</button>
+    <button class="primary" id="save">Download landmarks ↓</button>
+  </nav>
+</header>
+<div id="tools" class="pair" role="group" aria-label="Annotation mode">
+  <button id="floor" aria-pressed="true">Court landmarks</button>
+  <button id="players" aria-pressed="false">Player boxes</button>
+  <p>Save each set as a separate JSON file.</p>
+</div>
+<main>
+  <section>
+    <div class="bar"><h2 id="size">Reference frame</h2><p id="cursor">Image position · u, v</p></div>
+    <div id="empty">
+      <svg viewBox="0 0 160 90" width="134" fill="none" stroke="#49dfd3" stroke-width="2">
+        <rect x="2" y="2" width="156" height="86" rx="4"/><circle cx="80" cy="45" r="14"/>
+        <path d="M80 2V88 M2 30H32V60H2 M158 30H128V60H158 M2 12C66 12 66 78 2 78 M158 12C94 12 94 78 158 78"/>
+      </svg>
+      <h2>Start with a full-resolution frame</h2>
+      <p>Open a local PNG, JPEG or WebP. The image stays on this device.</p>
+      <button id="choose">Choose frame</button>
+    </div>
+    <div id="stage" hidden>
+      <img id="photo" alt="Court reference" draggable="false">
+      <div id="markers"></div>
+      <div id="boxes" aria-hidden="true"></div>
+      <canvas id="zoom" width="165" height="165" hidden></canvas>
+    </div>
+    <p class="hint" id="floorHint">Click a floor intersection to add a point. Select its number and use arrow keys to move it one source pixel at a time.</p>
+    <p class="hint" id="seedHint" hidden>Drag a tight box around each player from head to shoes. Press Escape to cancel a drag. Adjust the pixel edges below.</p>
+  </section>
+  <aside>
+    <h2>Recording</h2>
+    <label>Clip ID<input id="clip" placeholder="court_02"></label>
+    <div class="pair">
+      <label>Frame ID<input id="frame" type="number" min="0" placeholder="416"></label>
+      <label>Time (s)<input id="time" type="number" min="0" step="any" placeholder="7.0"></label>
+    </div>
+    <hr>
+    <h2>Floor coordinates</h2>
+    <div class="pair">
+      <label>Length (X)<input id="lengthX" type="number" min="0" step="any" value="1"></label>
+      <label>Width (Y)<input id="widthY" type="number" min="0" step="any" value="1"></label>
+    </div>
+    <label>Units<input id="units" value="normalized"></label>
+    <canvas id="plan" width="520" height="224" aria-label="Floor view. X increases right and Y increases up."></canvas>
+    <p>Use the same units for every X and Y. A 1 × 1 rectangle can represent a lane with unknown dimensions.</p>
+  </aside>
+</main>
+<p role="status" id="status"></p>
+<section id="floorPanel">
+  <div class="bar"><h2>Landmarks</h2><div class="pair"><span class="fit" id="fit"></span><span class="check" id="check"></span></div></div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>#</th><th>Name</th><th>Floor X</th><th>Floor Y</th><th>u (px)</th><th>v (px)</th><th>Role</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p class="hint">Use at least four well-spaced fit points. Reserve separate check points to measure projection error.</p>
+</section>
+<section id="seedPanel" hidden>
+  <div class="bar"><h2>Player boxes</h2><span class="fit" id="seedCount"></span></div>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Track</th><th>Left (x1)</th><th>Top (y1)</th><th>Right (x2)</th><th>Bottom (y2)</th><th></th></tr></thead>
+      <tbody id="seedRows"></tbody>
+    </table>
+  </div>
+  <p class="hint">The tracker uses original pixel edges [x1, x2) and [y1, y2). The right and bottom edges are exclusive. Removing a box keeps the other IDs unchanged.</p>
+</section>
+<template id="row">
+  <tr>
+    <td><button class="badge"></button></td>
+    <td><input aria-label="Name"></td>
+    <td><input aria-label="X" type="number" step="any"></td>
+    <td><input aria-label="Y" type="number" step="any"></td>
+    <td><input aria-label="u" type="number" step="any"></td>
+    <td><input aria-label="v" type="number" step="any"></td>
+    <td><select aria-label="Role"><option>Fit</option><option>Check</option></select></td>
+    <td><button class="remove" aria-label="Remove landmark">×</button></td>
+  </tr>
+</template>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const photo = $('photo'), stage = $('stage'), zoom = $('zoom');
+let points = [], active = -1, region;
+const numeric = id => $(id).valueAsNumber;
+const inRange = (n, max) => Number.isFinite(n) && n >= 0 && n <= max;
+const color = p => p.check ? '#ffcf62' : '#49dfd3';
+const statusText = (text, error = false) => {
+  $('status').textContent = text;
+  $('status').classList.toggle('error', error);
+};
+
+// Keep all coordinates in the original raster, even when CSS scales the preview.
+function sourcePixel(x, y, rect, w, h) {
+  return [Math.min(w-1, Math.max(0, Math.floor((x-rect.left)*w/rect.width))),
+          Math.min(h-1, Math.max(0, Math.floor((y-rect.top)*h/rect.height)))];
+}
+const pixel = e => sourcePixel(e.clientX, e.clientY, photo.getBoundingClientRect(),
+                              photo.naturalWidth, photo.naturalHeight);
+
+let seeds = new Map(), nextID = 1, drag = null, boxMode = false;
+function setMode(boxes) {
+  boxMode = boxes;
+  drag = null;
+  stage.classList.toggle('drawing', boxes);
+  $('floor').setAttribute('aria-pressed', String(!boxes));
+  $('players').setAttribute('aria-pressed', String(boxes));
+  $('floorPanel').hidden = $('floorHint').hidden = boxes;
+  $('seedPanel').hidden = $('seedHint').hidden = !boxes;
+  $('save').textContent = boxes ? 'Download seeds ↓' : 'Download landmarks ↓';
+  drawBoxes();
+  statusText('');
+}
+$('floor').onclick = () => setMode(false);
+$('players').onclick = () => setMode(true);
+
+// Both selected pixels are included. Slices use exclusive right and bottom edges.
+function edges([x,y], [u,v]) {
+  return [Math.min(x,u), Math.min(y,v), Math.max(x,u)+1, Math.max(y,v)+1];
+}
+function validBox(box) {
+  return Array.isArray(box) && box.length === 4 && box.every(Number.isSafeInteger) &&
+    box[0] >= 0 && box[1] >= 0 && box[2] <= photo.naturalWidth && box[3] <= photo.naturalHeight &&
+    box[2]-box[0] >= 2 && box[3]-box[1] >= 2;
+}
+function validateSeeds(entries) {
+  if (!photo.naturalWidth) throw Error('Open the reference image first.');
+  if (!entries.size) throw Error('Draw at least one player box.');
+  for (const [id, box] of entries) {
+    if (!id.trim() || !validBox(box))
+      throw Error('Check box ' + id + '. Use integer edges inside the frame and at least 2 × 2 pixels.');
+  }
+}
+function drawBoxes(activeID) {
+  const w = photo.naturalWidth, h = photo.naturalHeight;
+  $('boxes').replaceChildren();
+  const outline = (id, [left,top,right,bottom]) => {
+    const rect = document.createElement('div'), label = document.createElement('span');
+    rect.className = id === activeID ? 'box focus' : 'box';
+    Object.assign(rect.style, {left:100*left/w+'%', top:100*top/h+'%',
+      width:100*(right-left)/w+'%', height:100*(bottom-top)/h+'%'});
+    label.textContent = id;
+    rect.append(label);
+    $('boxes').append(rect);
+  };
+  for (const [id, box] of seeds) if (validBox(box)) outline(id, box);
+  if (drag) outline('New', drag.box);
+}
+function renderSeeds(selected) {
+  $('seedRows').replaceChildren();
+  $('seedCount').textContent = seeds.size + ' marked';
+  for (const [id, box] of seeds) {
+    const row = $('seedRows').insertRow();
+    row.insertCell().textContent = id;
+    box.forEach((value,i) => {
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = 0; input.max = i%2 ? photo.naturalHeight : photo.naturalWidth;
+      input.setAttribute('aria-label', id + ' ' + ['left','top','right','bottom'][i]);
+      input.value = Number.isFinite(value) ? value : '';
+      input.onfocus = () => drawBoxes(id);
+      input.oninput = () => {
+        box[i] = input.valueAsNumber;
+        row.classList.toggle('invalid', !validBox(box));
+        drawBoxes(id); statusText('');
+      };
+      row.insertCell().append(input);
+    });
+    row.classList.toggle('invalid', !validBox(box));
+    const remove = document.createElement('button');
+    remove.textContent = '×'; remove.className = 'remove';
+    remove.setAttribute('aria-label','Remove ' + id);
+    remove.onclick = () => { seeds.delete(id); renderSeeds(); statusText(''); };
+    row.insertCell().append(remove);
+  }
+  drawBoxes(selected);
+}
+photo.onpointerdown = e => {
+  if (!boxMode || !e.isPrimary || e.button !== 0) return;
+  photo.setPointerCapture(e.pointerId);
+  const start = pixel(e);
+  drag = {pointer:e.pointerId, start, box:edges(start,start)};
+};
+photo.onpointerup = e => {
+  if (!drag || drag.pointer !== e.pointerId) return;
+  const box = edges(drag.start, pixel(e));
+  drag = null;
+  if (!validBox(box)) {
+    drawBoxes(); statusText('Drag a box at least 2 × 2 pixels across.',true); return;
+  }
+  while (seeds.has('P'+nextID)) nextID++;
+  const id = 'P'+nextID++;
+  seeds.set(id,box); renderSeeds(id); statusText('Marked ' + id + '.');
+};
+function cancelDrag() {
+  if (drag) { drag = null; drawBoxes(); }
+}
+photo.onlostpointercapture = cancelDrag;
+document.onkeydown = e => { if (e.key === 'Escape') cancelDrag(); };
+
+function validate(data, w, h) {
+  const {clip_id, frame_id, timestamp_s, image_size, court_size, units, landmarks} = data;
+  const named = value => typeof value === 'string' && value.trim().length > 0;
+  const pair = a => Array.isArray(a) && a.length === 2;
+  if (!w || !h) throw Error('Open the reference image first.');
+  if (!pair(image_size) || image_size[0] !== w || image_size[1] !== h)
+    throw Error('The JSON and frame resolutions differ. Open the original reference.');
+  if (!named(clip_id) || !Number.isSafeInteger(frame_id) || frame_id < 0 || !inRange(timestamp_s, Infinity))
+    throw Error('Enter a clip ID, a nonnegative frame index and its timestamp in seconds.');
+  if (!named(units) || !pair(court_size) || !court_size.every(x => Number.isFinite(x) && x > 0))
+    throw Error('Enter positive floor dimensions and a unit name.');
+  const rect = data.region;
+  if (rect !== undefined && (!Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every((v,i) => inRange(v, court_size[i % 2])) || rect[0] >= rect[2] || rect[1] >= rect[3]))
+    throw Error('The calibration region must be a positive rectangle within the floor bounds.');
+  if (!Array.isArray(landmarks) || landmarks.filter(p => p.check === false).length < 4)
+    throw Error('Add four or more fit points before saving.');
+  const names = new Set(), floors = new Set(), pixels = new Set();
+  landmarks.forEach(({name, xy, uv, check}, i) => {
+    if (!named(name) || typeof check !== 'boolean' || !pair(xy) || !pair(uv) ||
+        !xy.every((v,j) => inRange(v, court_size[j])) ||
+        !uv.every((v,j) => inRange(v, image_size[j] - 1)))
+      throw Error('Check point ' + (i+1) + ' for missing or out-of-range fields.');
+    if (names.has(name.trim()) || floors.has(xy.join()) || pixels.has(uv.join()))
+      throw Error('Point ' + (i+1) + ' repeats a name or position.');
+    names.add(name.trim()); floors.add(xy.join()); pixels.add(uv.join());
+  });
+}
+
+function drawPlan() {
+  const ctx = $('plan').getContext('2d'), x = numeric('lengthX'), y = numeric('widthY');
+  ctx.clearRect(0, 0, 520, 224);
+  if (!(x > 0 && y > 0)) return;
+  const scale = Math.min(434/x, 166/y), w = x*scale, h = y*scale, left = 260-w/2, bottom = 111+h/2;
+  ctx.strokeStyle = '#688d9b'; ctx.lineWidth = 2; ctx.strokeRect(left, bottom-h, w, h);
+  if (region) {
+    const [x1,y1,x2,y2] = region;
+    ctx.strokeStyle = '#49dfd3'; ctx.setLineDash([7,5]);
+    ctx.strokeRect(left+x1*scale, bottom-y2*scale, (x2-x1)*scale, (y2-y1)*scale);
+    ctx.setLineDash([]);
+  }
+  ctx.font = 'bold 20px system-ui'; ctx.fillStyle = '#a1b9c7'; ctx.textAlign = 'center';
+  ctx.fillText('0', left-14, bottom+18); ctx.fillText('Y', left-22, bottom-h+8); ctx.fillText('X', left+w+22, bottom+6);
+  points.forEach((p,i) => {
+    if (!inRange(p.xy[0], x) || !inRange(p.xy[1], y)) return;
+    const u = left+p.xy[0]*scale, v = bottom-p.xy[1]*scale;
+    ctx.fillStyle = color(p); ctx.beginPath(); ctx.arc(u,v,18,0,2*Math.PI); ctx.fill();
+    if (active === i) { ctx.strokeStyle = 'white'; ctx.stroke(); }
+    ctx.fillStyle = '#0a1722'; ctx.fillText(i+1,u,v+7);
+  });
+}
+
+function draw() {
+  const checks = points.filter(p => p.check).length;
+  $('fit').textContent = '● ' + (points.length - checks) + ' fit';
+  $('check').textContent = '● ' + checks + ' check';
+  $('markers').replaceChildren();
+  points.forEach((p,i) => {
+    const row = $('rows').children[i], badge = row.querySelector('.badge');
+    row.classList.toggle('selected', i === active);
+    badge.classList.toggle('held', p.check);
+    const marker = badge.cloneNode(true);
+    marker.title = p.name + (p.check ? ' · Check' : ' · Fit');
+    marker.classList.toggle('active', i === active);
+    marker.style.left = (p.uv[0]+0.5)*100/photo.naturalWidth + '%';
+    marker.style.top = (p.uv[1]+0.5)*100/photo.naturalHeight + '%';
+    marker.hidden = !inRange(p.uv[0], photo.naturalWidth-1) || !inRange(p.uv[1], photo.naturalHeight-1);
+    marker.onclick = () => { active = i; draw(); $('markers').children[i].focus({preventScroll:true}); };
+    marker.onkeydown = badge.onkeydown;
+    $('markers').append(marker);
+  });
+  drawPlan();
+}
+
+function renderRows() {
+  $('rows').replaceChildren();
+  points.forEach((p,i) => {
+    const row = $('row').content.firstElementChild.cloneNode(true);
+    const fields = [...row.querySelectorAll('input')], role = row.querySelector('select');
+    const badge = row.querySelector('.badge');
+    badge.textContent = i+1;
+    badge.onclick = () => { active = i; draw(); };
+    badge.onkeydown = event => {
+      const step = {ArrowUp:[0,-1], ArrowDown:[0,1], ArrowRight:[1,0], ArrowLeft:[-1,0]}[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const [u,v] = p.uv;
+      p.uv = [Math.max(0,Math.min(photo.naturalWidth-1,u+step[0])),
+              Math.max(0,Math.min(photo.naturalHeight-1,v+step[1]))];
+      fields[3].value = p.uv[0]; fields[4].value = p.uv[1];
+      active = i; draw();
+      if (event.target !== badge) $('markers').children[i].focus({preventScroll:true});
+    };
+    [p.name,...p.xy,...p.uv].forEach((v,j) => fields[j].value = Number.isNaN(v) ? '' : v);
+    role.selectedIndex = p.check ? 1 : 0;
+    row.oninput = () => {
+      p.name = fields[0].value.trim();
+      p.xy = [fields[1].valueAsNumber,fields[2].valueAsNumber];
+      p.uv = [fields[3].valueAsNumber,fields[4].valueAsNumber];
+      p.check = role.selectedIndex === 1;
+      active = i; draw(); statusText('');
+    };
+    row.querySelector('.remove').onclick = () => {
+      points.splice(i,1); active = -1; renderRows(); statusText('');
+    };
+    $('rows').append(row);
+  });
+  draw();
+}
+
+photo.onclick = e => {
+  if (boxMode) return;
+  let n = points.length+1;
+  while (points.some(p => p.name === 'P'+n)) n++;
+  points.push({name:'P'+n, xy:[NaN,NaN], uv:pixel(e), check:false});
+  active = points.length-1; renderRows();
+  $('markers').children[active].focus({preventScroll:true});
+  statusText('Enter X and Y below for point ' + (active+1) + '.');
+};
+stage.onpointermove = e => {
+  const [u,v] = pixel(e), ctx = zoom.getContext('2d');
+  if (drag && e.pointerId === drag.pointer) {
+    drag.box = edges(drag.start,[u,v]); drawBoxes('New');
+  }
+  $('cursor').textContent = 'u ' + u + '   ·   v ' + v;
+  zoom.hidden = false;
+  zoom.style.left = u < photo.naturalWidth/2 ? 'auto' : '10px';
+  zoom.style.right = u < photo.naturalWidth/2 ? '10px' : 'auto';
+  zoom.style.top = '10px';
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#102331'; ctx.fillRect(0,0,165,165);
+  ctx.drawImage(photo,u-16,v-16,33,33,0,0,165,165);
+  ctx.fillStyle = '#49dfd3'; ctx.fillRect(82,0,1,165); ctx.fillRect(0,82,165,1);
+  ctx.strokeStyle = '#102331'; ctx.strokeRect(79.5,79.5,6,6);
+};
+stage.onpointerleave = () => { zoom.hidden = true; };
+$('lengthX').oninput = $('widthY').oninput = drawPlan;
+$('open').onclick = $('choose').onclick = () => $('imageFile').click();
+$('load').onclick = () => $('jsonFile').click();
+const replaceOK = what => confirm('Replace the current ' + what + '? Download your edits first if needed.');
+$('imageFile').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file || ((points.length || seeds.size) && !replaceOK('frame and all annotations'))) return;
+  const url = URL.createObjectURL(file);
+  try {
+    const test = new Image(); test.src = url; await test.decode();
+    photo.src = url; await photo.decode();
+    $('empty').hidden = true; stage.hidden = false;
+    $('size').textContent = photo.naturalWidth + ' × ' + photo.naturalHeight + ' px';
+    $('clip').value = file.name.replace(/\.[^.]+$/,'');
+    $('frame').value = $('time').value = '';
+    region = undefined; drag = null;
+    seeds.clear(); nextID = 1; renderSeeds();
+    points = []; active = -1; renderRows();
+    statusText(boxMode ? 'Drag around each player or load seeds.' : 'Select floor intersections or load saved landmarks.');
+  } catch { statusText('Cannot open this frame. Choose a valid local image.',true); }
+  finally { URL.revokeObjectURL(url); }
+};
+$('jsonFile').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data || Array.isArray(data) || typeof data !== 'object') throw Error('Expected a JSON object.');
+    if (!Array.isArray(data.landmarks)) {
+      const incoming = new Map(Object.entries(data));
+      validateSeeds(incoming);
+      if (seeds.size && !replaceOK('player boxes')) return;
+      seeds = incoming; nextID = 1; setMode(true); renderSeeds();
+      statusText('Loaded ' + seeds.size + ' player boxes. Confirm the frame matches.');
+      return;
+    }
+    // The CLI also accepts omitted check flags for fit landmarks.
+    data.landmarks = data.landmarks.map(p => ({check:false, ...p}));
+    validate(data,photo.naturalWidth,photo.naturalHeight);
+    if (points.length && !replaceOK('landmarks')) return;
+    $('clip').value = data.clip_id; $('frame').value = data.frame_id; $('time').value = data.timestamp_s;
+    $('lengthX').value = data.court_size[0]; $('widthY').value = data.court_size[1]; $('units').value = data.units;
+    region = data.region;
+    points = data.landmarks.map(({name,xy,uv,check}) => ({name,xy,uv,check}));
+    active = -1; setMode(false); renderRows(); statusText('Loaded ' + points.length + ' landmarks. Confirm the frame matches.');
+  } catch (error) { statusText(error.message,true); }
+};
+$('save').onclick = () => {
+  const clip = $('clip').value.trim();
+  const data = boxMode ? Object.fromEntries(seeds) : {
+    clip_id:clip, frame_id:numeric('frame'), timestamp_s:numeric('time'),
+    image_size:[photo.naturalWidth,photo.naturalHeight], court_size:[numeric('lengthX'),numeric('widthY')],
+    units:$('units').value.trim(), landmarks:points, region
+  };
+  try {
+    if (boxMode) validateSeeds(seeds);
+    else validate(data,photo.naturalWidth,photo.naturalHeight);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}));
+    a.download = (clip || 'frame').replace(/[^\w-]+/g,'_') + (boxMode ? '_seeds.json' : '_landmarks.json');
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href),1000);
+    statusText('Download requested for ' + a.download);
+  } catch (error) { statusText(error.message,true); }
+};
+renderRows(); renderSeeds();
+</script>
+</html>

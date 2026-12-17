@@ -1,6 +1,6 @@
 r"""Day 1 | Exercise 7.3 | Map court points (metres) to image pixels.
 
-Replace one ... at a time, starting with step 1. Save and run after each edit.
+To practise again, replace the three expressions with ... and solve in order.
 Use the VS Code terminal at the project root on Windows:
     .\.venv\Scripts\python.exe .\practice\day_01.py
 """
@@ -13,14 +13,14 @@ def project_points(points, H):
     # Step 1. Each row is (X, Y). Attach a column of ones on the right.
     n = points.shape[0]              # Number of rows
     ones = np.ones((n, 1))           # (N, 1)
-    points_h = ...                   # (N, 3)   rows [X, Y, 1]
+    points_h = np.concatenate((points, ones), axis=1)  # (N, 3)   rows [X, Y, 1]
 
     # Step 2. H acts on column vectors. Our points are stored as rows.
-    projected_h = ...                # (N, 3)   rows [a, b, w]
+    projected_h = points_h @ H.T     # (N, 3)   rows [a, b, w]
 
     # Step 3. Divide each row's first two values by its own w.
     # All w values in this exercise are nonzero. Keep the divisor shaped (N, 1).
-    pixels = ...                     # (N, 2)   rows [u, v]
+    pixels = projected_h[:, :2] / projected_h[:, 2:3]  # (N, 2)   rows [u, v]
 
     return points_h, projected_h, pixels
 

@@ -1,53 +1,92 @@
 # basketball-vision-ai
 
-Turn basketball footage into timestamped events and player box scores. The planned pipeline separates object tracking, player identity and basketball rules so that each stage can be checked independently.
+Review basketball clips from a fixed camera. The current pipeline reads frame timestamps, detects or tracks people, maps box bottoms to a calibrated floor plane and saves the observations for replay. IDs are temporary. Team identity, jersey recognition, event attribution and box scores are future work.
 
-## Day 1 · Reference frame
+## Run the offline demo
 
-The first milestone is to reproduce a full-resolution frame from a stable view of the court. Calibration and inference come later. The [recording notes](data/README.md) explain how to extract the frame and check its coordinates.
-
-## Set up a working copy
-
-Use Git, Python 3.12 and FFmpeg. Run the commands from the repository root. This step requires no Python packages or GPU.
-
-### Windows PowerShell
+Use Python 3.12. From the repository root in Windows PowerShell, create an environment once, then run the tests and demo.
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -V
-New-Item -ItemType Directory -Force -Path data/raw_clips,data/reference,data/cache
-ffmpeg -version
+$python = ".\.venv\Scripts\python.exe"
+& $python -m pip install -r requirements.txt
+& $python -m unittest discover
+& $python main.py demo --out runs/demo-01
 ```
 
-### macOS or Linux
+On Linux or macOS, create the environment with `python3.12 -m venv .venv` and use `.venv/bin/python` in place of `& $python`. Open `runs/demo-01/review.html` locally. It contains a synthetic court with moving patches and known ball boxes. Use a fresh output directory for each experiment.
 
-```sh
-python3.12 -m venv .venv
-.venv/bin/python -V
-mkdir -p data/raw_clips data/reference data/cache
-ffmpeg -version
-```
+## Calibrate a fixed view
 
-## Day 1 practice
-
-Open [the projection exercise](practice/day_01.py) next to Exercise 7.3 in
-the [lecture note](docs/day-1-lecture-note.tex). The two court positions
-have the same X coordinate. Predict whether their horizontal pixel
-coordinates will match. Fill in one expression, save and run again.
-
-Use Python 3.12 with NumPy. For a fresh virtual environment, install
-NumPy with its own interpreter before the first run.
+1. Put the video in `data/raw_clips/`. The [recording notes](data/README.md) describe the first trial.
+2. Extract a full-resolution reference. The command records the actual frame ID, time and dimensions alongside the PNG.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install numpy
-.\.venv\Scripts\python.exe .\practice\day_01.py
+$video = "data/raw_clips/training recording 2.mov"
+& $python main.py reference $video --at 7 --out runs/reference-01
 ```
 
-On macOS or Linux use `.venv/bin/python` and `practice/day_01.py`.
-The examples use a synthetic homography and need no footage.
+3. Open [mark_court.html](visualization/mark_court.html) from disk. Load the PNG. Enter a clip ID, the frame ID and timestamp from `reference.json`. Choose a floor coordinate system and dimensions. Pixel coordinates start at the upper left. The inset draws positive X right and positive Y up.
+4. Mark at least four well-spaced floor intersections with known coordinates. For the minimal four, no three should lie on a line. Reserve independent check points when possible. A four-point fit can have zero training error even if the marks are inaccurate.
+5. Save the landmarks JSON in `data/annotations/`. For manual initialization, switch to player boxes and export a separate seeds JSON. Use the actual downloaded filenames below.
 
-## What belongs in Git
+```powershell
+$marks = "data/annotations/court_02_landmarks.json"
+$seeds = "data/annotations/court_02_seeds.json"
+& $python main.py calibrate runs/reference-01/reference.png $marks --out runs/fit-01
+```
 
-Commit source files, tests, configuration without secrets and short experiment notes. Keep recordings, frames, annotations, model weights and generated results on your machine. The ignore rules exclude the contents of `data/` except for its README.
+Inspect the projected lines in `overlay.png`. The optional `region` field records the rectangle covered by the marks within a larger map. Outside positions are extrapolated. In our recording the key spans one lane width and one lane depth on a normalized grid. These units cannot establish physical speed or shot distance. Recalibrate after camera movement.
 
-For each change, review `git status --short`, stage the specific files, inspect `git diff --cached` and run the relevant checks. Commit one working change at a time. Push to GitHub and confirm the new commit is visible there.
+## Compare trackers on the same interval
+
+Each command starts at the landmark frame and stops before the specified end time. The CPU options use OpenCV locally. The explicit download fetches [OpenCV Zoo YOLOX-S](https://huggingface.co/opencv/object_detection_yolox) and checks the pinned SHA-256 before loading. No footage is uploaded.
+
+```powershell
+& $python main.py track $video $marks $seeds --tracker template --min-score 0.58 --end 17 --out runs/template-01
+& $python main.py track $video $marks $seeds --tracker flow --end 17 --out runs/flow-01
+& $python main.py fetch-yolox
+& $python main.py track $video $marks --tracker yolox --end 17 --out runs/automatic-01
+```
+
+| Tracker | Input | Limits |
+|---|---|---|
+| template | First-frame boxes | Matches fixed patches. A failed match retires the ID. |
+| flow | First-frame boxes, at least 12 pixels per side | Tracks torso features and uses jersey colour to limit drift. Keep every frame. Feet can drift when scale changes. |
+| yolox | Local COCO weights | Associates person detections using predicted box overlap and motion. Officials and spectators may be included. Sports-ball predictions require review. |
+| sam | Local SAM 3.1 checkpoint and optional GPU dependencies | Person prompt with RLE masks. IDs restart per chunk. Tested with a simulated predictor only. |
+
+An optional `--ball-model weights/ball.onnx` runs a specialist on frames without an accepted ball. Use a raw YOLOv8 detection export with one output of shape `(1, 4+C, N)`, no built-in NMS, an RGB square input and strides 8, 16 and 32. Set `--ball-size` and `--ball-class` to match the export. The defaults are 640 and 0. Missing observations have null boxes. The ball stays in image space.
+
+For a fixed view you can also use `--ball-roi U1 V1 U2 V2` to run YOLOX on a smaller area when no ball was accepted. Pick a rectangle in original pixel coordinates. This preserves more small-object detail inside the crop. Anything beyond its edges is invisible to this pass. Choose one fallback per experiment. Use `--ball-threshold` to change the default 0.35 gate. A returned box is a candidate until inspected.
+
+### Optional SAM 3.1 experiment
+
+Install CUDA PyTorch and the [tested API revision of Meta SAM](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4) separately. Obtain the [access-controlled checkpoint](https://huggingface.co/facebook/sam3.1) through your own account. The local adapter requires BF16-capable CUDA and a local file. It offloads frames to CPU and processes bounded chunks. Peak memory on an 8 GB GPU remains unverified.
+
+```powershell
+& $python main.py track $video $marks --tracker sam --checkpoint weights/sam3.1_multiplex.pt --chunk-size 8 --end 8 --out runs/sam-01
+```
+
+## Inspect and reuse results
+
+| File | Contents |
+|---|---|
+| `review.html` | Offline preview sampled at up to 10 Hz with boxes, track IDs and a floor map |
+| `overlay.png` | Full-resolution reference with landmarks and residuals |
+| `tracks.parquet` | Frame IDs, presentation times, temporary IDs, source, confidence, half-open pixel boxes and optional column-major mask runs |
+| `positions.csv` | Estimated foot pixels, projected X and Y, units and calibration-region flag |
+| `calibration.json` | Forward and inverse homographies, input points and fit/check errors |
+| `summary.json` | Coverage and source counts with the run settings |
+
+To change the floor marks for the same reference frame, edit the landmark JSON and replay the saved boxes without re-running detection.
+
+```powershell
+& $python main.py reproject runs/flow-01/tracks.parquet $marks --out runs/reproject-01
+```
+
+Keep all footage, annotations and preview files private under `data/` or `runs/`. Weight files belong under `weights/`. Only source, documentation and tests belong in Git.
+
+## Day 1 study materials
+
+The [NumPy exercise](practice/day_01.py) reproduces the projection in [the lecture note](docs/day-1-lecture-note.tex). Run it with `& $python practice/day_01.py` to check all three stages.

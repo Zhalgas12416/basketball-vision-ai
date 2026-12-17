@@ -1,0 +1,167 @@
+"""Local basketball video trial. Run python main.py --help from the checkout."""
+
+import argparse
+from contextlib import closing
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+from adapters.template_tracker import track_players
+from adapters.video import iter_frames, read_reference
+from configs import config
+from geometry.calibration import fit_calibration
+from pipeline import export_positions, run_trial, save_json
+from visualization.review import save_overlay
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
+    ref = commands.add_parser("reference", help="Extract a full-resolution PNG and timing metadata")
+    ref.add_argument("video", type=Path)
+    ref.add_argument("--at", type=float, default=config.REFERENCE_TIME_S)
+
+    fit = commands.add_parser("calibrate", help="Fit court landmarks and inspect the reprojection")
+    fit.add_argument("image", type=Path)
+    fit.add_argument("landmarks", type=Path)
+
+    demo = commands.add_parser("demo", help="Run a small known-camera test without a video file")
+    track = commands.add_parser("track", help="Track people over a fixed view")
+    track.add_argument("video", type=Path)
+    track.add_argument("landmarks", type=Path)
+    track.add_argument("--tracker", choices=("template", "flow", "yolox", "sam"), default="template")
+    track.add_argument("--person-score", type=float, default=config.PERSON_MIN_SCORE)
+    track.add_argument("--checkpoint", type=Path, help="Local SAM 3.1 multiplex checkpoint")
+    track.add_argument("--chunk-size", type=int, default=24)
+    track.add_argument("seeds", nargs="?", type=Path, help="JSON object mapping player IDs to xyxy boxes")
+    track.add_argument("--end", type=float, required=True, help="Exclusive end time in seconds")
+    track.add_argument("--every", type=int, default=config.FRAME_STRIDE)
+    track.add_argument("--min-score", type=float, default=config.TEMPLATE_MIN_SCORE)
+    track.add_argument("--radius", type=int, default=config.SEARCH_RADIUS_PX)
+    fallback = track.add_mutually_exclusive_group()
+    fallback.add_argument("--ball-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
+                          help="Search this full-resolution rectangle with YOLOX on ball gaps")
+    fallback.add_argument("--ball-model", type=Path, help="Local raw YOLOv8 ONNX export")
+    track.add_argument("--ball-class", type=int, default=0, help="Ball index in that model")
+    track.add_argument("--ball-size", type=int, default=640)
+    track.add_argument("--ball-threshold", type=float, default=config.BALL_MIN_CONFIDENCE)
+    replay = commands.add_parser("reproject", help="Apply edited landmarks to a saved track cache")
+    replay.add_argument("cache", type=Path)
+    replay.add_argument("landmarks", type=Path)
+    for command in (ref, fit, demo, track, replay):
+        command.add_argument("--out", type=Path, required=True, help="New output folder")
+    return parser
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def execute(args, out):
+    if args.command == "reference":
+        frame = read_reference(args.video, args.at)
+        frame.image.save(out / "reference.png")
+        info = {"frame_id": frame.frame_id, "timestamp_s": frame.timestamp_s,
+                "image_size": list(frame.image.size)}
+        save_json(out / "reference.json", info)
+        return info
+
+    if args.command == "demo":
+        from configs.demo import demo_ball, demo_frames, demo_inputs
+        spec, seeds = demo_inputs()
+        save_json(out / "landmarks.json", spec)
+        save_json(out / "seeds.json", seeds)
+        stream = track_players(demo_frames(), spec["clip_id"], seeds)
+        return run_trial(stream, fit_calibration(spec), out, detect_ball=demo_ball,
+                         settings={"synthetic": True})
+
+    model = fit_calibration(read_json(args.landmarks))
+    spec = model["reference"]
+    if args.command == "calibrate":
+        with Image.open(args.image) as image:
+            save_overlay(out / "overlay.png", image, model)
+        save_json(out / "calibration.json", model)
+        return {k: model[k] for k in ("fit_rms_px", "check_rms_px")}
+
+    if args.command == "reproject":
+        count = export_positions(args.cache, model, out / "positions.csv")
+        save_json(out / "calibration.json", model)
+        return {"positions": count, "units": spec["units"]}
+
+    seeded = args.tracker in ("template", "flow")
+    if seeded != (args.seeds is not None):
+        raise ValueError("Provide a seed file only for the template and flow trackers")
+    if (args.tracker == "sam") != (args.checkpoint is not None):
+        raise ValueError("--checkpoint is required only for SAM")
+    seeds = read_json(args.seeds) if seeded else None
+    detector = None
+    if args.ball_model is not None:
+        from adapters.onnx_ball import load_ball_detector
+        detector = load_ball_detector(args.ball_model, class_id=args.ball_class,
+                                      input_size=args.ball_size)
+    elif args.ball_roi is not None:
+        from adapters.yolox import load_ball_roi
+        detector = load_ball_roi(args.ball_roi, args.ball_threshold)
+    settings = {"tracker": args.tracker, "every": args.every, "end_s": args.end,
+                "ball_model": args.ball_model.name if args.ball_model else None}
+    if args.ball_roi:
+        from adapters.yolox import SHA256
+        settings.update(ball_roi=args.ball_roi, ball_model="yolox", ball_model_sha256=SHA256)
+    if args.ball_model:
+        settings.update(ball_size=args.ball_size, ball_class=args.ball_class)
+    clip = spec["clip_id"]
+    with closing(iter_frames(args.video, spec["timestamp_s"], args.end, every=args.every)) as frames:
+        if args.tracker == "yolox":
+            from adapters.association import associate_players
+            from adapters.yolox import detect_frames, SHA256
+            settings.update(person_score=args.person_score, model_sha256=SHA256)
+            proposals = detect_frames(frames, clip, person_threshold=args.person_score,
+                                      ball_threshold=args.ball_threshold)
+            stream = associate_players(proposals)
+        elif args.tracker == "sam":
+            from adapters.sam3_local_adapter import track_sam
+            settings.update(checkpoint=args.checkpoint.name, chunk_size=args.chunk_size)
+            stream = track_sam(frames, clip, args.checkpoint, chunk_size=args.chunk_size)
+        elif args.tracker == "flow":
+            from adapters.flow_tracker import track_flow
+            settings.update(seeds=seeds)
+            stream = track_flow(frames, clip, seeds)
+        else:
+            settings.update(seeds=seeds, min_score=args.min_score, radius=args.radius)
+            stream = track_players(frames, clip, seeds, min_score=args.min_score,
+                                   search_radius=args.radius)
+        with closing(stream):
+            return run_trial(stream, model, out, detect_ball=detector, settings=settings,
+                             ball_threshold=args.ball_threshold)
+
+
+def main(argv=None):
+    parser = arguments()
+    args = parser.parse_args(argv)
+    if args.command == "fetch-yolox":
+        from adapters.yolox import fetch_model, MODEL
+        try:
+            fetch_model()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"Verified {MODEL}")
+        return
+    if args.out.exists():
+        parser.error(f"{args.out} already exists. Select a new output folder")
+    try:
+        # Build alongside the destination. Failed runs cannot look like complete caches.
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=args.out.parent) as scratch:
+            result = execute(args, Path(scratch))
+            Path(scratch).rename(args.out)
+    except (OSError, TypeError, ValueError, RuntimeError, ImportError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2, allow_nan=False))
+    print(f"Saved {args.out.resolve()}")
+
+
+if __name__ == "__main__":
+    main()

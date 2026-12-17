@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Track review · Basketball Vision AI</title>
+<style>
+  :root { color-scheme:dark; --bg:#091722; --panel:#102331; --line:#294350; --muted:#a5bdca; --teal:#49dfd3; --gold:#ffcf62 }
+  * { box-sizing:border-box }
+  body { margin:0 auto; padding:clamp(14px,2.5vw,38px); max-width:1650px; background:var(--bg);
+    color:#eff9fa; font:14px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  header, .row, .tools, .title { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+  header, .row { justify-content:space-between }
+  header { margin-bottom:20px }
+  h1,h2,p { margin:0 }
+  h1 { font-size:25px; letter-spacing:-.6px; font-weight:650 }
+  h2 { font-size:15px; font-weight:650 }
+  small { font-size:10px; font-weight:750; letter-spacing:1.8px; color:var(--teal) }
+  p, .muted, th { color:var(--muted); font-size:13px }
+  strong { color:#eff9fa; font-weight:600 }
+  #clip { overflow-wrap:anywhere }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(320px,27%); gap:16px; align-items:start }
+  section,aside { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden }
+  .pad,aside { padding:15px 18px }
+  .stage { position:relative; background:#040c11 }
+  img, canvas { width:100%; display:block }
+  #boxes { position:absolute; inset:0; height:100% }
+  button { font:inherit; font-weight:600; color:inherit; border:1px solid #405967; padding:7px 12px;
+    border-radius:6px; background:#152e3d; cursor:pointer; line-height:1.2 }
+  button:hover, :focus-visible { outline:2px solid var(--teal); outline-offset:2px }
+  button:disabled { opacity:.4; cursor:default }
+  #play { color:var(--bg); background:var(--teal); border-color:transparent; min-width:80px }
+  input { accent-color:var(--teal); cursor:pointer; vertical-align:middle }
+  #seek { width:100%; margin:0 0 13px; display:block }
+  .bottom { border-top:1px solid var(--line) }
+  #map { margin:10px auto; max-width:410px }
+  #warning { margin:5px 0 18px; color:var(--gold) }
+  .key { color:var(--teal) }
+  table { width:100%; border-collapse:collapse; margin-top:8px; font-size:13px }
+  td,th { padding:7px 2px; text-align:right; border-top:1px solid var(--line); font-weight:500 }
+  td:first-child, th:first-child { text-align:left; overflow-wrap:anywhere; max-width:100px }
+  footer { padding-top:14px }
+  @media (max-width:910px) { main { grid-template-columns:minmax(0,1fr) } .pad,aside { padding:12px } }
+</style>
+<header>
+  <div class="title">
+    <svg width="54" height="46" viewBox="0 0 56 46" fill="none" stroke="#49dfd3" stroke-width="2">
+      <rect x="1" y="4" width="54" height="38" rx="5"/><circle cx="28" cy="23" r="7"/>
+      <path d="M28 4V42 M1 16H10V30H1 M55 16H46V30H55"/>
+    </svg>
+    <div><small>BASKETBALL VISION AI</small><h1>Track review</h1></div>
+  </div>
+  <div><strong id="clip"></strong><p id="sample"></p></div>
+</header>
+<main>
+  <section>
+    <div class="row pad"><h2 id="source">Preview</h2><label><input id="show" type="checkbox" checked> Show tracks</label></div>
+    <div class="stage"><img id="photo" alt="Basketball preview"><canvas id="boxes"></canvas></div>
+    <div class="pad">
+      <input id="seek" type="range" aria-label="Elapsed seconds" min="0" value="0" step="any">
+      <div class="row">
+        <div class="tools"><button id="prev" aria-label="Previous sample">←</button><button id="play">▶ Play</button><button id="next" aria-label="Next sample">→</button></div>
+        <p>Elapsed &nbsp;<strong id="elapsed"></strong> <span id="duration"></span></p>
+      </div>
+    </div>
+    <div class="row pad bottom"><p>Active tracks &nbsp;<strong id="count"></strong></p><p>Ball &nbsp;<strong id="ball"></strong></p></div>
+  </section>
+  <aside>
+    <div class="row"><h2>Projected feet</h2><p>+X right &nbsp; +Y up</p></div>
+    <canvas id="map" width="640" height="430" aria-label="Top-down player positions on the floor"></canvas>
+    <p class="key">Teal outline · calibrated area</p><p id="warning"></p>
+    <h2>Estimated positions</h2><p id="units"></p>
+    <table><thead><tr><th>Track</th><th>X</th><th>Y</th><th>Location</th></tr></thead><tbody id="rows"></tbody></table>
+  </aside>
+</main>
+<footer><p id="note">Open an exported review to see the preview samples.</p></footer>
+<script type="application/json" id="data">__REVIEW_JSON__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const text = (id, value) => $(id).textContent = value;
+const json = $('data').textContent.trim();
+if (json.startsWith('{')) review(JSON.parse(json));
+
+function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[w,h], frames}) {
+  if (!frames.length) return;
+  const seek = $('seek'), last = frames.length-1, first = frames[0].t, duration = frames[last].t-first;
+  const [x1,y1,x2,y2] = region || [0,0,L,W];
+  const colors = ['#49dfd3','#ffcf62','#c2aaff','#f5899d','#a9eb85','#7ac4ff'];
+  const tracks = new Map(), seconds = value => value.toFixed(3)+' s';
+  let index = -1, timer = null, start;
+  text('clip',clip_id); text('units',L+' × '+W+' '+units);
+  text('duration',' / '+seconds(duration));
+  const method = {template:"Manually seeded templates", flow:"Manually seeded optical flow",
+    yolox:"YOLOX person detections can include officials and spectators",
+    sam:"SAM person masks with separate IDs for each chunk", demo:"Synthetic test with known ball boxes"};
+  text('note',(method[tracker] || tracker) + '. IDs are temporary. Use arrow keys to step or Space to play and pause.');
+  seek.max = duration; seek.disabled = $('play').disabled = duration <= 0;
+  const box = $('boxes').getContext('2d'), map = $('map').getContext('2d');
+  $('boxes').width = 1600; $('boxes').height = Math.round(1600*h/w);
+  const k = 1600/w, scale = Math.min(542/L,354/W), X = x => 320+(x-L/2)*scale, Y = y => 215-(y-W/2)*scale;
+  function dot(ctx,x,y,c,r) {
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=c; ctx.fill();
+    ctx.strokeStyle='#071a23'; ctx.lineWidth=3; ctx.stroke();
+  }
+  function show(i) {
+    if (i === index) return;
+    index = i;
+    const f = frames[i];
+    $('photo').src = 'data:image/jpeg;base64,'+f.jpeg;
+    text('sample','Preview sample '+(i+1)+' / '+frames.length);
+    text('source','Frame '+f.id+'  ·  '+seconds(f.t)); text('count',f.players.length);
+    text('ball',f.ball ? 'Candidate' : 'No detection');
+    $('prev').disabled = !i; $('next').disabled = i === last;
+    $('rows').replaceChildren(); box.clearRect(0,0,1600,box.canvas.height);
+    map.clearRect(0,0,640,430); map.lineWidth=3; map.strokeStyle='#648694';
+    map.fillStyle='#173849'; map.fillRect(X(0),Y(W),L*scale,W*scale); map.strokeRect(X(0),Y(W),L*scale,W*scale);
+    map.fillStyle='#215458'; map.fillRect(X(x1),Y(y2),(x2-x1)*scale,(y2-y1)*scale);
+    map.strokeStyle='#49dfd3'; map.strokeRect(X(x1),Y(y2),(x2-x1)*scale,(y2-y1)*scale);
+    let outside = 0;
+    for (const {id,box:[u,v,r,b],xy:[x,y]} of f.players) {
+      if (!tracks.has(id)) tracks.set(id,colors[tracks.size % colors.length]);
+      const c=tracks.get(id), inside=x>=x1 && x<=x2 && y>=y1 && y<=y2, plotted=x>=0 && x<=L && y>=0 && y<=W;
+      box.strokeStyle=c; box.lineWidth=3; box.strokeRect(k*u,k*v,k*(r-u),k*(b-v));
+      box.font='bold 24px system-ui';
+      const tagWidth=Math.min(220,box.measureText(id).width+16), left=Math.min(k*u,1600-tagWidth), top=Math.max(0,k*v-33);
+      box.fillStyle=c; box.fillRect(left,top,tagWidth,33); box.fillStyle='#091722'; box.fillText(id,left+8,top+25,tagWidth-16);
+      dot(box,k*(u+r)/2,k*b,c,7);
+      if (!inside) outside++;
+      if (plotted) {
+        dot(map,X(x),Y(y),c,12); map.font='bold 24px system-ui';
+        map.textAlign=X(x)>525?'right':'left';
+        const tx=X(x)+(X(x)>525?-17:17);
+        map.strokeStyle='#091722'; map.lineWidth=6; map.strokeText(id,tx,Y(y)+8,90);
+        map.fillStyle=c; map.fillText(id,tx,Y(y)+8,90);
+      }
+      const row=$('rows').insertRow();
+      for (const item of [id,x.toFixed(2),y.toFixed(2),inside?'Inside':plotted?'Outside':'Off map']) row.insertCell().textContent=item;
+      row.cells[0].style.color=c;
+      if (!inside) row.cells[3].style.color='#ffcf62';
+    }
+    if (f.ball) dot(box,k*f.ball[0],k*f.ball[1],'#ff8148',12);
+    text('warning',outside ? 'Positions outside the calibrated area are extrapolated. Off-map points appear only in the table.' : '');
+  }
+  function pause() { cancelAnimationFrame(timer); timer=null; text('play','▶ Play'); }
+  function step(i) {
+    pause(); show(Math.max(0,Math.min(last,i))); seek.value=frames[index].t-first;
+    text('elapsed',seconds(frames[index].t-first));
+  }
+  // Advance by source timestamps so skipped frames retain their real duration.
+  function tick(now) {
+    const elapsed=Math.min(duration,Math.max(0,(now-start)/1000));
+    let i=index;
+    while (i<last && frames[i+1].t-first<=elapsed) i++;
+    show(i); seek.value=elapsed; text('elapsed',seconds(elapsed));
+    if (i===last) pause(); else timer=requestAnimationFrame(tick);
+  }
+  $('play').onclick=() => {
+    if (timer!==null) return pause();
+    if (index===last) step(0);
+    start=performance.now()-seek.valueAsNumber*1000;
+    text('play','Ⅱ Pause'); timer=requestAnimationFrame(tick);
+  };
+  $('prev').onclick=()=>step(index-1); $('next').onclick=()=>step(index+1);
+  $('show').onchange=()=>{ $('boxes').style.visibility=$('show').checked?'visible':'hidden'; };
+  seek.oninput=()=>{ const t=seek.valueAsNumber; let i=0; while (i<last && frames[i+1].t-first<=t) i++; step(i); };
+  document.onkeydown=e=>{
+    if (e.altKey || e.ctrlKey || e.metaKey || e.target.type==='checkbox') return;
+    if (e.key==='ArrowRight' || e.key==='ArrowLeft') step(index+(e.key==='ArrowRight'?1:-1));
+    else if (e.code==='Space') $('play').click(); else return;
+    e.preventDefault();
+  };
+  step(0);
+}
+</script>
+</html>
