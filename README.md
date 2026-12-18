@@ -66,9 +66,20 @@ Reassign IDs from an existing YOLOX or SAM run without loading weights or decodi
 
 ```powershell
 & $python main.py retrack runs/automatic-01 --player-gap 0.4 --out runs/retrack-01
+& $python main.py retrack runs/automatic-01 --appearance --out runs/appearance-01
 ```
 
 The replay holds stored detections fixed, including weak boxes already accepted. It cannot recover discarded candidates or reconstruct SAM's original chunk IDs after reassignment. Recheck any ID-based exclusions after changing tracks. In `review.html`, choose an ID under **Focus** to jump to its first preview and inspect its one-second foot trail. A gap in preview samples breaks the trail. Track counts alone cannot establish identity accuracy.
+
+#### Optional jersey matching
+
+Add `--appearance` to `track` with YOLOX or SAM to use every processed RGB frame. With `retrack`, only the saved JPEG previews provide colour. Original pixel boxes and masks are mapped onto each preview. The other frames use the ordinary motion and SAM costs. This runs on CPU and needs no extra weights.
+
+1. Sample the central torso inside the SAM mask when available. Skip tiny, blurry or heavily overlapping crops. Each track retains its last seven clean samples from strong detections.
+2. Compute the component medians of `(S cos(2πH), S sin(2πH), V)` for normalized HSV pixels. Multiply the first two medians by the third to reduce hue noise on dark kits. Once a track has two samples, compare the new vector with the component median of its history using Euclidean distance `d`.
+3. Before Hungarian assignment, add `1.70 × clip((d − 0.12) / (0.40 − 0.12), 0, 1)` to geometrically plausible pairs, including a repeated SAM ID. A large conflict can exceed the 1.65 miss cost and start a new track. Matching colours cannot override the motion gates.
+
+The `PLAYER_KIT_*` settings in `configs/config.py` are provisional. Check `settings.association.appearance` in `summary.json` for image coverage and clean samples. `rejected_pairs` counts candidate matches pushed above the miss threshold. A single detection may have several candidates. Check crossings visually, especially after a lighting change or between teammates in matching uniforms.
 
 An optional `--ball-model weights/ball.onnx` runs a specialist on frames without an accepted ball. Use a raw YOLOv8 detection export with one output of shape `(1, 4+C, N)`, no built-in NMS, an RGB square input and strides 8, 16 and 32. Set `--ball-size` and `--ball-class` to match the export. The defaults are 640 and 0. Missing observations have null boxes. The ball stays in image space.
 

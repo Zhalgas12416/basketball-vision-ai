@@ -7,6 +7,7 @@ from numbers import Real
 import numpy as np
 
 from configs import config
+from identification.teams import clean_torsos
 
 
 def _assign(cost, miss):
@@ -54,9 +55,24 @@ class _Track:
     velocity: np.ndarray    # (2,) pixels/second
     strong_time: float
     sam_id: str | None
+    kit: tuple[np.ndarray, ...]  # up to PLAYER_KIT_HISTORY observed (3,) colour vectors
 
 
-def _matches(active, rows, indices, now, weak=False):
+def _appearance(frame, rows, indices, source_size):
+    """Compare jerseys in the original box coordinates, including scaled previews."""
+    people = [i for i, row in enumerate(rows) if row.label == "player"]
+    selected = set(indices)
+    sample = [j for j, i in enumerate(people) if i in selected]
+    players = [rows[i] for i in people]
+    features = {}
+    for j, feature in clean_torsos(frame.image, players, source_size or frame.image.size, sample):
+        # Downweight noisy hue on very dark pixels using chroma S*V.
+        x, y, v = feature
+        features[people[j]] = np.array([v*x, v*y, v])  # (3,)
+    return features
+
+
+def _matches(active, rows, indices, now, features, stats, weak=False):
     if not active or not indices:
         return {}
     keys = list(active)
@@ -89,29 +105,51 @@ def _matches(active, rows, indices, now, weak=False):
             for j, index in enumerate(indices):
                 if rows[index].temp_track_id == track.sam_id:
                     values[j] = 0
+        if features and len(track.kit) >= config.PLAYER_KIT_MIN_SAMPLES:
+            reference = np.median(track.kit, axis=0)  # (3,) from earlier strong boxes only
+            for j in np.flatnonzero(valid):
+                feature = features.get(indices[j])
+                if feature is None:
+                    continue
+                difference = np.linalg.norm(feature - reference)
+                fraction = (difference - config.PLAYER_KIT_NOISE) / (
+                    config.PLAYER_KIT_CONFLICT - config.PLAYER_KIT_NOISE)
+                penalty = config.PLAYER_KIT_PENALTY * min(1., max(0., fraction))
+                stats["comparisons"] += 1
+                if values[j] < config.PLAYER_MISS_COST <= values[j] + penalty:
+                    stats["rejected_pairs"] += 1
+                values[j] += penalty
         cost[k, valid] = values[valid]
     return {indices[j]: keys[k] for j, k in _assign(cost, config.PLAYER_MISS_COST).items()}
 
 
 def associate_players(frames_with_rows, *, max_gap_s=config.PLAYER_MAX_GAP_S,
-                      person_score=0.0, link_sam=False, metrics=None):
+                      person_score=0.0, link_sam=False, metrics=None, appearance=False,
+                      source_size=None, kit_min_score=0.0):
     """Match strong boxes first, then let weak YOLOX boxes continue unmatched tracks.
 
     No output is synthesized for a missed player. Existing IDs are left untouched
     except for SAM player IDs when cross-chunk association is explicitly enabled.
+    For sparse replays, source_size is the original (width, height). kit_min_score
+    prevents previously accepted weak boxes from teaching the jersey model.
     """
     if (isinstance(max_gap_s, bool) or not isinstance(max_gap_s, Real)
             or not isfinite(max_gap_s) or max_gap_s < 0):
         raise ValueError("max_gap_s must be finite and nonnegative")
     if not 0 <= person_score <= 1:
         raise ValueError("person_score must be in [0,1]")
+    if not 0 <= kit_min_score <= 1:
+        raise ValueError("kit_min_score must be in [0,1]")
     active = {}
     reserved = set()
     next_id = 1
     previous = -1
     clip_id = None
+    stats = dict(image_frames=0, clean_torsos=0, comparisons=0, rejected_pairs=0)
     if metrics is not None:
         metrics.update(new_tracks=0, weak_matches=0, weak_discarded=0)
+        if appearance:
+            metrics["appearance"] = stats
     for frame, detections in frames_with_rows:
         now = frame.timestamp_s
         if not isfinite(now) or now < 0 or now <= previous:
@@ -141,10 +179,15 @@ def associate_players(frames_with_rows, *, max_gap_s=config.PLAYER_MAX_GAP_S,
                   if now - v.strong_time <= max_gap_s + 1e-9 and k not in reserved}
         for indices in (strong, weak):
             indices.sort(key=lambda i: (rows[i].bbox_xyxy, rows[i].temp_track_id or ""))
-        matched = _matches(active, rows, strong, now)
+        features = {}
+        if appearance and frame.image is not None:
+            features = _appearance(frame, rows, strong + weak, source_size)
+            stats["image_frames"] += 1
+            stats["clean_torsos"] += len(features)
+        matched = _matches(active, rows, strong, now, features, stats)
         used = set(matched.values())
         remaining = {k: v for k, v in active.items() if k not in used}
-        continued = _matches(remaining, rows, weak, now, weak=True)
+        continued = _matches(remaining, rows, weak, now, features, stats, weak=True)
         matched.update(continued)
         drop.update(set(weak) - continued.keys())
         if metrics is not None:
@@ -177,6 +220,10 @@ def associate_players(frames_with_rows, *, max_gap_s=config.PLAYER_MAX_GAP_S,
                     metrics["new_tracks"] += 1
             strong_time = active[key].strong_time if i in continued else now
             sam_id = rows[i].temp_track_id if rows[i].source == "sam" else None
-            active[key] = _Track(filtered, box, now, velocity, strong_time, sam_id)
+            kit = active[key].kit if i in matched else ()
+            if (i in features and i not in continued and
+                    (rows[i].source != "yolox" or (rows[i].confidence or 0) >= kit_min_score)):
+                kit = (kit + (features[i],))[-config.PLAYER_KIT_HISTORY:]
+            active[key] = _Track(filtered, box, now, velocity, strong_time, sam_id, kit)
             rows[i] = replace(rows[i], temp_track_id=key)
         yield frame, [r for i, r in enumerate(rows) if i not in drop]

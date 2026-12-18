@@ -82,6 +82,9 @@ def arguments():
     retrack = commands.add_parser("retrack", help="Reassign player IDs from cached YOLOX or SAM detections")
     retrack.add_argument("run", type=Path)
     retrack.add_argument("--player-gap", type=float, default=config.PLAYER_MAX_GAP_S)
+    for command in (track, retrack):
+        command.add_argument("--appearance", action="store_true",
+                             help="Use clear jersey samples to help match YOLOX or SAM players")
     for command in (ref, fit, demo, track, replay, analyze, retrack):
         command.add_argument("--out", type=Path, required=True, help="New output folder")
     return parser
@@ -94,7 +97,7 @@ def read_json(path):
 def execute(args, out):
     if args.command == "retrack":
         from pipeline import retrack_players
-        return retrack_players(args.run, out, args.player_gap)
+        return retrack_players(args.run, out, args.player_gap, appearance=args.appearance)
 
     if args.command == "analyze":
         from analysis_run import analyze
@@ -131,6 +134,8 @@ def execute(args, out):
         return {"positions": count, "units": spec["units"]}
 
     seeded = args.tracker in ("template", "flow")
+    if seeded and args.appearance:
+        raise ValueError("--appearance requires YOLOX or SAM player association")
     if seeded != (args.seeds is not None):
         raise ValueError("Provide a seed file only for the template and flow trackers")
     if (args.tracker == "sam") != (args.checkpoint is not None):
@@ -218,7 +223,8 @@ def execute(args, out):
             from adapters.association import associate_players
             settings["association"] = {"max_gap_s": args.player_gap}
             stream = associate_players(stream, max_gap_s=args.player_gap, person_score=args.person_score,
-                                       link_sam=args.tracker == "sam", metrics=settings["association"])
+                                       link_sam=args.tracker == "sam", metrics=settings["association"],
+                                       appearance=args.appearance)
         result = run_trial(stream, model, out, detect_ball=detector, settings=settings,
                            ball_threshold=args.ball_threshold, dynamic_crop=dynamic_crop)
     if args.ball_labels:

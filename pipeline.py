@@ -1,18 +1,21 @@
 """A fixed-camera trial. Each primary tracker yields (VideoFrame, observations)."""
 
+import base64
 from collections import Counter
 from contextlib import ExitStack
 import csv
 from dataclasses import replace
+from io import BytesIO
 from itertools import groupby
 import json
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from adapters.ball_detector import merge_ball
 from adapters.track_cache import read_tracks, write_tracks
-from configs.config import BALL_MIN_CONFIDENCE, PREVIEW_HZ
+from configs.config import BALL_MIN_CONFIDENCE, PERSON_MIN_SCORE, PREVIEW_HZ
 from geometry.court_homography import foot_points, project_points
 from visualization.review import read_review, review_file, save_overlay, save_review
 
@@ -63,7 +66,7 @@ def export_positions(cache, model, csv_path):
     return count
 
 
-def retrack_players(run, output, max_gap_s):
+def retrack_players(run, output, max_gap_s, *, appearance=False):
     """Replay stored person boxes without changing the detector or loading footage."""
     from adapters.association import associate_players
     from adapters.video import VideoFrame
@@ -82,6 +85,8 @@ def retrack_players(run, output, max_gap_s):
     stats = {"frames": 0, "frames_with_players": 0, "player_observations": Counter(),
              "original_ids": len(original["player_observations"]),
              "settings": {"tracker": tracker, "replayed_from": run.name, "association": association}}
+    if tracker == "yolox":
+        stats["settings"]["person_score"] = original["settings"].get("person_score", PERSON_MIN_SCORE)
 
     def proposals():
         previous = -1
@@ -100,11 +105,18 @@ def retrack_players(run, output, max_gap_s):
                 # Old SAM caches have chunk-local IDs. Discard previously assigned D IDs.
                 if tracker != "sam" or not (r.temp_track_id or "").startswith("sam-"):
                     rows[i] = replace(r, temp_track_id=None)
-            yield VideoFrame(index, time, None), rows
+            image = None
+            if appearance and index in previews:
+                jpeg = base64.b64decode(previews[index]["jpeg"], validate=True)
+                with Image.open(BytesIO(jpeg)) as cached:
+                    image = cached.convert("RGB")
+            yield VideoFrame(index, time, image), rows
 
     def revised():
-        for frame, rows in associate_players(proposals(), max_gap_s=max_gap_s,
-                                              link_sam=tracker == "sam", metrics=association):
+        for frame, rows in associate_players(
+                proposals(), max_gap_s=max_gap_s, link_sam=tracker == "sam", metrics=association,
+                appearance=appearance, source_size=ref["image_size"],
+                kit_min_score=stats["settings"].get("person_score", 0.0)):
             people = [r for r in rows if r.label == "player"]
             stats["frames"] += 1
             stats["frames_with_players"] += bool(people)
@@ -124,6 +136,8 @@ def retrack_players(run, output, max_gap_s):
     stats["positions"] = export_positions(cache, model, output / "positions.csv")
     stats["preview_frames"] = len(review["frames"])
     review["tracker"] = f"{tracker} / reassigned player IDs"
+    if appearance:
+        review["tracker"] += " with jersey appearance"
     save_review(output / "review.html", review)
     save_json(output / "calibration.json", model)
     save_json(output / "summary.json", stats)

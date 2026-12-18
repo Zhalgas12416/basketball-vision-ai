@@ -39,6 +39,11 @@ PLAYER_BOX_TAU_S = 0.06
 PLAYER_MISS_COST = 1.65
 PLAYER_WEAK_IOU = 0.25
 PLAYER_WEAK_MAX_GAP_S = 0.2
+PLAYER_KIT_HISTORY = 7  # most recent clean, strong torso samples
+PLAYER_KIT_MIN_SAMPLES = 2
+PLAYER_KIT_NOISE = 0.12  # tolerate small changes in light and pose
+PLAYER_KIT_CONFLICT = 0.40
+PLAYER_KIT_PENALTY = 1.70
 NMS_IOU = 0.5
 PREVIEW_HZ = 10
 

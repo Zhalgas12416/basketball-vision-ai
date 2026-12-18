@@ -305,20 +305,24 @@ class SamTests(unittest.TestCase):
                                                          (2, 1, 6, 4), "fallback", 0.9)]
             main(["track", "video", str(marks), "--tracker", "sam", "--end", "8",
                   "--checkpoint", str(self.path), "--chunk-size", "2", "--ball-labels", str(labels),
-                  "--ball-model", "ball.onnx", "--out", str(out)])
+                  "--ball-model", "ball.onnx", "--appearance", "--out", str(out)])
         load.return_value.assert_called_once_with("court", self.frames[1])
         stats = json.loads((out / "summary.json").read_text())
         self.assertEqual(stats["ball_evaluation"]["primary"]["hits"], 1)
         self.assertEqual(stats["ball_evaluation"]["combined"]["hits"], 2)
         self.assertEqual(stats["frames_with_hoop"], 3)
         self.assertEqual(stats["settings"]["gpu"]["frames"], 3)
+        self.assertEqual(stats["settings"]["association"]["appearance"]["image_frames"], 3)
         self.assertEqual(len(list(read_tracks(out / "tracks.parquet"))), 9)
         self.assertEqual(read_review(out / "review.html")["frames"][0]["hoops"], [[2, 1, 6, 4]])
         before = list(read_tracks(out / "tracks.parquet"))
         self.assertEqual([r.temp_track_id for r in before if r.label == "player"], ["D1"]*3)
         replay = folder / "replay"
         with redirect_stdout(StringIO()):
-            main(["retrack", str(out), "--player-gap", "0.055", "--out", str(replay)])
+            main(["retrack", str(out), "--player-gap", "0.055", "--appearance", "--out", str(replay)])
+        summary = json.loads((replay / "summary.json").read_text())
+        self.assertEqual(summary["settings"]["association"]["appearance"]["image_frames"],
+                         stats["preview_frames"])
         revised = list(read_tracks(replay / "tracks.parquet"))
         self.assertEqual([r.temp_track_id for r in revised if r.label == "player"], ["D1", "D1", "D2"])
         self.assertEqual([r for r in before if r.label != "player"],

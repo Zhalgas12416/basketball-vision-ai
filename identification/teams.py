@@ -39,23 +39,30 @@ def torso_feature(image, player, image_size):
     return np.median(pixels, axis=0)  # (3,)
 
 
-def sample_teams(image, players, image_size, excluded, samples):
+def clean_torsos(image, players, image_size, indices):
+    """Sample selected rows while accounting for occlusion by all players."""
+    if not players:
+        return
     boxes = np.asarray([p.bbox_xyxy for p in players])  # (P, 4)
-    for i, player in enumerate(players):
-        key = player.temp_track_id
-        if key in excluded or key is None:
-            continue
+    areas = (boxes[:, 2:] - boxes[:, :2]).prod(axis=1)
+    for i in indices:
         lo = np.maximum(boxes[:, :2], boxes[i, :2])
         hi = np.minimum(boxes[:, 2:], boxes[i, 2:])
         overlap = np.maximum(0, hi - lo).prod(axis=1)
-        areas = (boxes[:, 2:] - boxes[:, :2]).prod(axis=1)
         iou = overlap / (areas + areas[i] - overlap)  # (P,)
         iou[i] = 0
         if iou.max() > config.TEAM_MAX_IOU:
             continue
-        feature = torso_feature(image, player, image_size)
+        feature = torso_feature(image, players[i], image_size)
         if feature is not None:
-            samples[key].append(feature)
+            yield i, feature
+
+
+def sample_teams(image, players, image_size, excluded, samples):
+    indices = [i for i, p in enumerate(players)
+               if p.temp_track_id is not None and p.temp_track_id not in excluded]
+    for i, feature in clean_torsos(image, players, image_size, indices):
+        samples[players[i].temp_track_id].append(feature)
 
 
 def cluster_teams(samples):

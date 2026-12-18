@@ -2,14 +2,15 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
+from PIL import Image
 
 from adapters.association import _assign, associate_players
-from adapters.base_tracker import Observation
+from adapters.base_tracker import Observation, encode_mask
 from adapters.video import VideoFrame
 
 
 def sample(index, time, *xs):
-    frame = VideoFrame(index, time, None)  # Association never needs image pixels.
+    frame = VideoFrame(index, time, None)  # Motion-only matching needs no pixels.
     rows = [Observation("game", index, time, "player", (x, 0, x + 10, 20), "yolox", 0.8)
             for x in xs]
     return frame, rows
@@ -18,6 +19,75 @@ def sample(index, time, *xs):
 def ids(*frames, **options):
     return [[row.temp_track_id for row in rows]
             for _, rows in associate_players(frames, **options)]
+
+
+def jerseys(index, *players, score=.8, textured=True):
+    """Two-tone stripes give the sharpness filter real edges to measure."""
+    pixels = np.zeros((120, 180, 3), dtype=np.uint8)
+    rows = []
+    for x, colour in players:
+        pixels[:, x:x+24] = colour
+        if textured:
+            pixels[::2, x:x+24] += 16
+        rows.append(Observation("game", index, index/10, "player", (x, 0, x+24, 100),
+                                "yolox", score))
+    return VideoFrame(index, index/10, Image.fromarray(pixels)), rows
+
+
+class AppearanceTests(unittest.TestCase):
+    navy = (20, 25, 55)
+    white = (210, 210, 210)
+
+    def test_different_kits_swap_positions_between_frames(self):
+        a, b = (30, self.navy), (56, self.white)
+        frames = [jerseys(0, a, b), jerseys(1, a, b),
+                  jerseys(2, (30, self.white), (56, self.navy))]
+        self.assertEqual(ids(*frames)[-1], ["D1", "D2"])
+        stats = {}
+        self.assertEqual(ids(*frames, appearance=True, metrics=stats)[-1], ["D2", "D1"])
+        self.assertEqual(stats["appearance"], dict(image_frames=3, clean_torsos=6,
+                                                   comparisons=4, rejected_pairs=2))
+
+    def test_sparse_images_flat_colour_and_overlap_fall_back_to_motion(self):
+        a = (30, self.navy)
+        frame, rows = jerseys(2, a)
+        stats = {}
+        result = ids(jerseys(0, a), jerseys(1, a), (replace(frame, image=None), rows),
+                     jerseys(3, (30, self.white), textured=False),
+                     jerseys(4, (30, self.white), (32, self.white)),
+                     appearance=True, metrics=stats)
+        self.assertEqual(result, [["D1"]]*4 + [["D1", "D2"]])
+        self.assertEqual(stats["appearance"]["image_frames"], 4)
+        self.assertEqual(stats["appearance"]["clean_torsos"], 2)
+        self.assertEqual(stats["appearance"]["comparisons"], 0)
+
+    def test_weak_boxes_do_not_teach_appearance_live_or_on_replay(self):
+        a, b = (30, self.navy), (30, self.white)
+        for settings in (dict(person_score=.5), dict(kit_min_score=.5)):
+            stats = {}
+            result = ids(jerseys(0, a), jerseys(1, a, score=.3), jerseys(2, b),
+                         appearance=True, metrics=stats, **settings)
+            self.assertEqual(result, [["D1"]]*3)
+            self.assertEqual(stats["appearance"]["comparisons"], 0)
+
+    def test_matching_colour_never_overrides_impossible_motion(self):
+        a = (30, self.navy)
+        result = ids(jerseys(0, a), jerseys(1, a), jerseys(2, (140, self.navy)),
+                     appearance=True)
+        self.assertEqual(result[-1], ["D2"])
+
+    def test_sam_masks_on_half_resolution_previews_and_reused_token(self):
+        frames = []
+        for i in range(4):
+            frame, rows = jerseys(i, (30, self.navy if i < 2 else self.white))
+            mask = np.zeros((240, 360), dtype=bool)
+            if i != 2:  # No foreground evidence on the third frame.
+                mask[:, 60:108] = True
+            row = replace(rows[0], source="sam", temp_track_id="sam-0-1",
+                          bbox_xyxy=(60, 0, 108, 200), mask_rle=encode_mask(mask))
+            frames.append((frame, [row]))
+        result = ids(*frames, appearance=True, source_size=(360, 240), link_sam=True)
+        self.assertEqual(result, [["D1"], ["D1"], ["D1"], ["D2"]])
 
 
 class AssociationTests(unittest.TestCase):
