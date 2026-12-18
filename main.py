@@ -59,7 +59,11 @@ def arguments():
     replay = commands.add_parser("reproject", help="Apply edited landmarks to a saved track cache")
     replay.add_argument("cache", type=Path)
     replay.add_argument("landmarks", type=Path)
-    for command in (ref, fit, demo, track, replay):
+    analyze = commands.add_parser("analyze", help="Estimate team colours and control from cached runs")
+    analyze.add_argument("run", type=Path, help="Run folder containing player tracks and preview")
+    analyze.add_argument("--ball-run", type=Path, help="Take the ball from a synchronized run")
+    analyze.add_argument("--exclude-tracks", nargs="+", default=[], help="Officials or mixed IDs")
+    for command in (ref, fit, demo, track, replay, analyze):
         command.add_argument("--out", type=Path, required=True, help="New output folder")
     return parser
 
@@ -69,6 +73,10 @@ def read_json(path):
 
 
 def execute(args, out):
+    if args.command == "analyze":
+        from analysis_run import analyze
+        return analyze(args.run, args.ball_run, set(args.exclude_tracks), out)
+
     if args.command == "reference":
         frame = read_reference(args.video, args.at)
         frame.image.save(out / "reference.png")

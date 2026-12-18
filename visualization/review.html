@@ -64,6 +64,11 @@
       </div>
     </div>
     <div class="row pad bottom"><p>Active tracks &nbsp;<strong id="count"></strong></p><p>Ball &nbsp;<strong id="ball"></strong></p></div>
+    <div id="analysis" class="row pad bottom" style="display:none">
+      <p>Estimated control &nbsp;<strong id="control"></strong></p>
+      <p><strong style="color:#49dfd3">Team A</strong> &nbsp; <strong style="color:#ffcf62">Team B</strong> &nbsp; Grey unknown &nbsp; × excluded</p>
+    </div>
+    <div id="moments" class="tools pad bottom" style="display:none"></div>
   </section>
   <aside>
     <div class="row"><h2>Projected feet</h2><p>+X right &nbsp; +Y up</p></div>
@@ -82,12 +87,29 @@ const text = (id, value) => $(id).textContent = value;
 const json = $('data').textContent.trim();
 if (json.startsWith('{')) review(JSON.parse(json));
 
-function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[w,h], frames}) {
+function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[w,h], frames, teams, moments=[]}) {
   if (!frames.length) return;
   const seek = $('seek'), last = frames.length-1, first = frames[0].t, duration = frames[last].t-first;
   const [x1,y1,x2,y2] = region || [0,0,L,W];
   const colors = ['#49dfd3','#ffcf62','#c2aaff','#f5899d','#a9eb85','#7ac4ff'];
   const tracks = new Map(), seconds = value => value.toFixed(3)+' s';
+  if (teams) {
+    $('analysis').style.display='flex';
+    $('moments').style.display='flex';
+    text('moments',moments.length ? 'Control starts · jump to preview' : 'No sustained control detected');
+    for (const m of moments) {
+      const button=document.createElement('button');
+      const startIndex=frames.findIndex(f=>f.t>=m.timestamp_s && f.control?.controller===m.controller
+                                         && f.t-m.timestamp_s<=0.12);
+      const next=frames.findIndex(f=>f.t>=m.timestamp_s);
+      const target=startIndex>=0 ? startIndex : next<0 ? last : next;
+      button.textContent=[seconds(m.timestamp_s),m.from_id && m.from_id+' →',m.controller,
+                          m.team && 'Team '+m.team,m.event?.replaceAll('_',' ')].filter(Boolean).join(' ');
+      button.title='Frame '+m.frame_id+' · preview at '+seconds(frames[target].t);
+      button.onclick=()=>step(target);
+      $('moments').appendChild(button);
+    }
+  }
   let index = -1, timer = null, start;
   text('clip',clip_id); text('units',L+' × '+W+' '+units);
   text('duration',' / '+seconds(duration));
@@ -111,6 +133,11 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     text('sample','Preview sample '+(i+1)+' / '+frames.length);
     text('source','Frame '+f.id+'  ·  '+seconds(f.t)); text('count',f.players.length);
     text('ball',f.ball ? 'Candidate' : 'No detection');
+    if (f.control) {
+      const c=f.control;
+      text('control',[c.state.replaceAll('_',' '), c.controller || c.candidate,
+                      c.team && 'Team '+c.team, c.event].filter(Boolean).join(' · '));
+    }
     $('prev').disabled = !i; $('next').disabled = i === last;
     $('rows').replaceChildren(); box.clearRect(0,0,1600,box.canvas.height);
     map.clearRect(0,0,640,430); map.lineWidth=3; map.strokeStyle='#648694';
@@ -120,11 +147,14 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     let outside = 0;
     for (const {id,box:[u,v,r,b],xy:[x,y]} of f.players) {
       if (!tracks.has(id)) tracks.set(id,colors[tracks.size % colors.length]);
-      const c=tracks.get(id), inside=x>=x1 && x<=x2 && y>=y1 && y<=y2, plotted=x>=0 && x<=L && y>=0 && y<=W;
-      box.strokeStyle=c; box.lineWidth=3; box.strokeRect(k*u,k*v,k*(r-u),k*(b-v));
+      const kit=teams?.[id], label=teams ? (kit?.excluded?'×':kit?.team || '?')+' '+id : id;
+      const c=teams ? ({A:colors[0],B:colors[1]}[kit?.team] || '#a5bdca') : tracks.get(id);
+      const inside=x>=x1 && x<=x2 && y>=y1 && y<=y2, plotted=x>=0 && x<=L && y>=0 && y<=W;
+      box.strokeStyle=c; box.lineWidth=id && id===f.control?.controller ? 8 : 3;
+      box.strokeRect(k*u,k*v,k*(r-u),k*(b-v));
       box.font='bold 24px system-ui';
-      const tagWidth=Math.min(220,box.measureText(id).width+16), left=Math.min(k*u,1600-tagWidth), top=Math.max(0,k*v-33);
-      box.fillStyle=c; box.fillRect(left,top,tagWidth,33); box.fillStyle='#091722'; box.fillText(id,left+8,top+25,tagWidth-16);
+      const tagWidth=Math.min(220,box.measureText(label).width+16), left=Math.min(k*u,1600-tagWidth), top=Math.max(0,k*v-33);
+      box.fillStyle=c; box.fillRect(left,top,tagWidth,33); box.fillStyle='#091722'; box.fillText(label,left+8,top+25,tagWidth-16);
       dot(box,k*(u+r)/2,k*b,c,7);
       if (!inside) outside++;
       if (plotted) {
@@ -135,7 +165,7 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
         map.fillStyle=c; map.fillText(id,tx,Y(y)+8,90);
       }
       const row=$('rows').insertRow();
-      for (const item of [id,x.toFixed(2),y.toFixed(2),inside?'Inside':plotted?'Outside':'Off map']) row.insertCell().textContent=item;
+      for (const item of [label,x.toFixed(2),y.toFixed(2),inside?'Inside':plotted?'Outside':'Off map']) row.insertCell().textContent=item;
       row.cells[0].style.color=c;
       if (!inside) row.cells[3].style.color='#ffcf62';
     }

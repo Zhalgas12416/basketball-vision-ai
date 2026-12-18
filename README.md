@@ -1,6 +1,6 @@
 # basketball-vision-ai
 
-Review basketball clips from a fixed camera. The current pipeline reads frame timestamps, detects or tracks people, maps box bottoms to a calibrated floor plane and saves the observations for replay. IDs are temporary. Team identity, jersey recognition, event attribution and box scores are future work.
+Review basketball clips from a fixed camera. The pipeline tracks people and the ball, projects feet onto a calibrated floor plane and estimates team colours and player control. Temporary IDs can change during play. Jersey recognition, persistent identities, shot outcomes and verified box scores are future work.
 
 ## Run the offline demo
 
@@ -90,6 +90,24 @@ Install CUDA PyTorch and the [tested API revision of Meta SAM](https://github.co
 ```powershell
 & $python main.py track $video $marks --tracker sam --checkpoint weights/sam3.1_multiplex.pt --chunk-size 8 --end 8 --out runs/sam-01
 ```
+
+## Estimate team colours and player control
+
+Run this stage on a saved trial. It reads existing preview images and track caches locally, without decoding the source video or loading a model. Use short clips because this stage holds the sampled review in memory.
+
+```powershell
+& $python main.py analyze runs/demo-01 --out runs/demo-analysis
+& $python main.py analyze runs/automatic-01 --ball-run runs/color-01 --out runs/game-analysis
+```
+
+The first folder supplies people and previews. By default it also supplies the ball. If specified, `--ball-run` replaces the entire ball stream, including gaps. Only combine runs from the same recording. The command checks clip ID, original dimensions, frame IDs and timestamps. Inspect the IDs first. Use `--exclude-tracks D3 D8` with your own list of officials, spectators or mixed tracks. Each exclusion applies to that entire track.
+
+1. At each sampled preview, reject overlapping boxes and low Laplacian variance. Use the central torso, restricted to the segmentation mask when available. Embed hue on the circle as (S cos H, S sin H, V) with H in radians. Take a median over pixels and then over samples per track.
+2. Fit two centroids with equal weight per eligible track. A is the darker cluster. Vote across samples and abstain on insufficient separation, fewer than three samples or agreement below 80%. A and B are local kit labels. Review uniforms and mixed IDs before interpreting them.
+3. On every tracked frame, measure image distance from ball centre to chest divided by person height. Require five consecutive unambiguous samples to lock control. A brief lost player box can resume only on the same ID with fresh evidence. No owner is assigned during the gap. A missing ball breaks the sequence.
+4. Mark a possible transfer only after observed flight and a new sustained controller with known team labels and the sender still visible. Same-team transfers are pass candidates. Opponent changes need review for the cause. A missed shot or an ID switch can also produce a transfer.
+
+Open the new `review.html` to jump to a control start. The preview can be later than the event. `possession.csv` contains the full frame timeline. `moments.json` lists control starts and transfer candidates. `teams.json` records usable samples and agreement. `summary.json` records state counts and thresholds. One play can have multiple control starts when tracking is interrupted.
 
 ## Inspect and reuse results
 

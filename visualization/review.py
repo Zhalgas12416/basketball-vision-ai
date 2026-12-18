@@ -14,6 +14,18 @@ def _safe(value):
     return json.dumps(value, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
 
 
+def read_review(path):
+    """Read only the embedded JSON. Never execute code from a previous run."""
+    html = Path(path).read_text(encoding="utf-8")
+    payload = html.partition('<script type="application/json" id="data">')[2]
+    return json.loads(payload.partition("</script>")[0])
+
+
+def save_review(path, data):
+    template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
+    Path(path).write_text(template.replace("__REVIEW_JSON__", _safe(data)), encoding="utf-8")
+
+
 @contextmanager
 def review_file(path, reference, tracker="template"):
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
