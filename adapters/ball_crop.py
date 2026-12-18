@@ -3,6 +3,8 @@
 from dataclasses import replace
 from math import ceil, hypot, isfinite
 
+import numpy as np
+
 from configs import config
 
 
@@ -24,6 +26,28 @@ class BallCrop:
         self.started = None
         self.scan_index = 0
         self.mode = "seed"
+        self.confirmed = False
+        self.reference = None
+        self.static_rejections = 0
+
+    def filter_sam(self, frame, rows):
+        """Suppress unchanged artwork before ranking candidates or deciding on fallback."""
+        if self.reference is None:
+            # Decoded frames are immutable here. Keep one CPU image for the clip.
+            self.reference = frame.image
+            return rows
+        kept = []
+        for row in rows:
+            if row.source == "sam" and row.label == "basketball":
+                # SAM boxes are already restored to integral source pixel edges.
+                box = tuple(map(int, row.bbox_xyxy))
+                current = np.asarray(frame.image.crop(box), dtype=np.int16)  # (h, w, 3)
+                initial = np.asarray(self.reference.crop(box), dtype=np.int16)
+                if np.abs(current - initial).mean() < config.CROP_MIN_RGB_CHANGE:
+                    self.static_rejections += 1
+                    continue
+            kept.append(row)
+        return kept
 
     def _recovery(self):
         # Alternate the starting play area with overlapping native-resolution tiles.
@@ -73,6 +97,10 @@ class BallCrop:
         elif self.last is None:
             self.mode = "seed"
             region = self.seed
+        elif len(frames) > 1 and not self.confirmed and self._inside_margin():
+            # Don't move a whole chunk on one hit unless the ball is near an edge.
+            self.mode = "hold"
+            region = self.window
         else:
             self.mode = "follow"
             planned = []
@@ -83,6 +111,11 @@ class BallCrop:
         self.window = region
         return tuple(replace(f, ball_roi=region) for f in frames)
 
+    def _inside_margin(self):
+        _, u, v = self.last
+        l, t, r, b = self.window
+        return min((u-l)/self.w, (r-u)/self.w, (v-t)/self.h, (b-v)/self.h) > config.CROP_SINGLE_MARGIN
+
     def observe(self, ball):
         if ball.label != "basketball":
             raise ValueError("Expected one merged basketball observation")
@@ -92,12 +125,14 @@ class BallCrop:
         u, v = (x + r) / 2, (y + b) / 2
         time = ball.timestamp_s
         self.velocity = (0., 0.)
+        self.confirmed = False
         if self.last is not None:
             previous, px, py = self.last
             dt = time - previous
             if dt <= 0:
                 raise ValueError("Ball measurements must advance in time")
             if dt < config.CROP_LOST_S:
+                self.confirmed = True
                 du, dv = (u - px) / dt, (v - py) / dt
                 scale = config.CROP_MAX_SPEED_PX_S / max(config.CROP_MAX_SPEED_PX_S, hypot(du, dv))
                 self.velocity = (du * scale, dv * scale)

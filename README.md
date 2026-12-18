@@ -103,6 +103,10 @@ All coordinates are original pixel edges. The last two accepted box centres give
 
 CPU detectors update every frame. SAM forecasts one window per frame from information available before each chunk. Shorter chunks provide faster feedback and more ID resets. After 0.75 s without a measurement, search alternates between the initial rectangle and overlapping tiles, one per CPU frame or SAM chunk. A long gap resets velocity on reacquisition. Forecasts never produce ball boxes. A wrong detection can steer the next search away from the play.
 
+For a fixed camera, dynamic SAM checks each basketball candidate against the same pixel rectangle in the first source frame. It rejects candidates with a mean absolute RGB difference below 8 intensity levels before ranking them. This keeps a painted ball on a wall from blocking a lower-scoring candidate or the specialist fallback. The first frame passes through without a comparison. A ball held at its starting location can also be rejected, and camera motion or lighting changes can defeat the check. The reference occupies one RGB image in host memory. The GPU report records rejected candidates in `static_ball_rejections`.
+
+With only one recent measurement, a multi-frame chunk holds its current window unless the centre lies within 12.5% of an edge. A second measurement enables the velocity forecast. Both settings are in `configs/config.py`. These checks leave the fixed baseline unchanged.
+
 Inspect the dashed yellow rectangle in `review.html` and the full timeline in `ball_crops.csv`. A separate cached experiment uses 50 private lossless stills from the development clip. The search is restricted to the original-pixel rectangle (650, 100, 2150, 1250) covered by those stills. It writes a replay, trace and Parquet cache for each dynamic run.
 
 ```powershell
@@ -110,7 +114,7 @@ Inspect the dashed yellow rectangle in `review.html` and the full timeline in `b
 & $python benchmark_stills.py --dynamic-ball --seed-roi 1120 580 1760 1220 --out runs/dynamic-center
 ```
 
-For the disconnected GPU experiment, use the SAM environment below and add `--sam`. Each moving SAM window has its own YOLOX-M fallback on misses. Compare to a fixed SAM run with the same initial window and frame IDs. The cached SAM benchmark checks that Windows reports no active network connection.
+For the disconnected GPU experiment, use the SAM environment below and add `--sam`. Each moving SAM window has its own YOLOX-M fallback on misses. Compare to a fixed SAM run with the same initial window and frame IDs. The cached SAM benchmark checks that Windows reports no active network connection. After inference, `coverage.visible_inside` counts labeled centres inside the actual windows and `coverage.outside_frame_ids` lists the remaining visible labels. Coverage helps separate crop drift from detector misses. It does not measure detection accuracy.
 
 ### Optional SAM 3.1 experiment
 

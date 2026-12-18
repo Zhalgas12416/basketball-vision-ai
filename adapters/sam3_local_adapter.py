@@ -13,6 +13,7 @@ from time import perf_counter
 
 import numpy as np
 
+from configs import config
 from .base_tracker import Observation, encode_mask
 
 
@@ -180,7 +181,14 @@ def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, to
         if metrics is not None:
             metrics["frames"] += len(chunk)
             metrics["chunks"] += 1
-        yield from zip(chunk, rows)
+        for frame, candidates in zip(chunk, rows):
+            if dynamic_crop is not None:
+                candidates = dynamic_crop.filter_sam(frame, candidates)
+                if metrics is not None:
+                    metrics["static_ball_rejections"] = dynamic_crop.static_rejections
+                    metrics["min_rgb_change"] = config.CROP_MIN_RGB_CHANGE
+                    metrics["single_margin"] = config.CROP_SINGLE_MARGIN
+            yield frame, candidates
 
 
 def track_sam(frames, clip_id, checkpoint, *, prompt="person", chunk_size=8,

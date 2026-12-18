@@ -222,6 +222,8 @@ class SamTests(unittest.TestCase):
 
     def test_dynamic_offsets_restore_each_mask_in_a_chunk(self):
         frames = [VideoFrame(i, i/10, Image.new("RGB", (20, 4))) for i in range(4)]
+        for frame, x in zip(frames, (2, 3, 2, 6)):
+            frame.image.paste((180 - 20*frame.frame_id, 80, 40), (x, 1, x+4, 4))
         crop = BallCrop((0, 0, 8, 4), (20, 4))
 
         def propagate(**kwargs):
@@ -245,6 +247,31 @@ class SamTests(unittest.TestCase):
             expected[1:, x:x+4] = True
             np.testing.assert_array_equal(decode_mask(row.mask_rle), expected)
         self.assertEqual(offsets, [0, 0, 0, 3])
+        self.assert_clean()
+
+    def test_static_ball_does_not_suppress_fallback_or_other_prompts(self):
+        from adapters.ball_detector import merge_ball
+        from adapters.base_tracker import Observation
+
+        crop = BallCrop((0, 0, 8, 4), (8, 4))
+        metrics = {}
+        self.torch.cuda.max_memory_allocated.return_value = 0
+        self.torch.cuda.max_memory_reserved.return_value = 0
+        stream = track_sam(self.frames, "court", self.path, chunk_size=2,
+                           targets=("player", "basketball", "hoop"), dynamic_crop=crop,
+                           metrics=metrics)
+        sources = []
+        for frame, rows in stream:
+            self.assertEqual([r.label for r in rows if r.label != "basketball"], ["player", "hoop"])
+
+            def fallback(clip, i, t):
+                return [Observation(clip, i, t, "basketball", (5, 1, 7, 3), "fallback", .7)]
+
+            ball = merge_ball("court", frame.frame_id, frame.timestamp_s, rows, fallback)[-1]
+            crop.observe(ball)
+            sources.append(ball.source)
+        self.assertEqual(sources, ["sam", "fallback", "fallback"])
+        self.assertEqual(metrics["static_ball_rejections"], 2)
         self.assert_clean()
 
     def test_cli_preserves_primary_gaps_for_fair_fallback_scoring(self):

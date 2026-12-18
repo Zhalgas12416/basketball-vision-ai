@@ -10,6 +10,8 @@ CROP_MAX_SPEED_PX_S = 1600.0
 CROP_LOST_S = 0.75
 CROP_TILE_OVERLAP = 0.25
 CROP_CENTER_FRACTION = 0.5  # hold the window while the forecast stays in its central half
+CROP_SINGLE_MARGIN = 0.125  # only chase an unconfirmed point near a chunk's crop edge
+CROP_MIN_RGB_CHANGE = 8.0  # mean absolute 8-bit difference from fixed-camera reference
 # Fixed-view dark orange ball. Thresholds are image scores, not probabilities.
 BALL_DIAMETER_PX = 32
 COLOR_ACQUIRE_SCORE = 0.56

@@ -88,6 +88,26 @@ def score(rows):
         return evaluate_ball(rows, labels, tolerance_px=16.0)
 
 
+def crop_coverage(trace_path):
+    """Audit saved source-space windows only after inference has finished."""
+    with trace_path.open(encoding="utf-8", newline="") as stream:
+        windows = {int(r["frame_id"]): tuple(int(r[k]) for k in ("left", "top", "right", "bottom"))
+                   for r in csv.DictReader(stream)}
+    inside = 0
+    outside = []
+    with LABELS.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if not row["u"].strip():
+                continue
+            index = int(row["frame_id"])
+            l, t, r, b = windows[index]
+            if l <= float(row["u"]) < r and t <= float(row["v"]) < b:
+                inside += 1
+            else:
+                outside.append(index)
+    return {"visible_inside": inside, "outside_frame_ids": outside}
+
+
 def run_view(frames, name, sam, fallback=None, *, roi=ROI):
     size = frames[0].image.size
     region = FULL if name == "preview" else roi
@@ -202,6 +222,7 @@ def run_dynamic(reference, sam, out, roi):
             combined.append(restore(accepted, size, CACHED))
     metrics.update(seconds=perf_counter()-start, frames=len(combined),
                    primary=score(primary if sam else combined))
+    metrics["coverage"] = crop_coverage(out / f"{name}.csv")
     if sam:
         metrics["with_native_specialist"] = score(combined)
     write_tracks(out / f"{name}.parquet", combined)

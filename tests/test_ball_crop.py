@@ -1,6 +1,7 @@
 """Online ROI tests. No model downloads or private frames."""
 
 import csv
+from dataclasses import replace
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -12,6 +13,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from adapters.ball_crop import BallCrop
+from adapters.ball_detector import merge_ball
 from adapters.base_tracker import Observation
 from adapters.color_ball import load_color_ball
 from adapters.track_cache import read_tracks
@@ -56,6 +58,39 @@ class CropTests(unittest.TestCase):
             self.crop.plan([VideoFrame(2, .2, Image.new("RGB", (500, 600)))])
         with self.assertRaisesRegex(ValueError, "advancing"):
             self.crop.plan([sample(1, .1), sample(2, .05)])
+
+    def test_static_candidate_loses_to_lower_scoring_real_ball_in_moving_window(self):
+        self.crop.filter_sam(sample(0, 0, 210), [])
+        for i in (1, 2):
+            frame = replace(sample(i, i/10, 210), ball_roi=(180, 0, 380, 200))
+            # The real ball comes to rest. It still differs from the starting image.
+            ImageDraw.Draw(frame.image).ellipse((285, 85, 315, 115), (60, 35, 30))
+            mural = replace(measurement(i, i/10, 210), source="sam", confidence=.95)
+            ball = replace(measurement(i, i/10, 300), source="sam", confidence=.6)
+            kept = self.crop.filter_sam(frame, [mural, ball])
+            self.assertEqual(merge_ball("demo", i, i/10, kept), [ball])
+        self.assertEqual(self.crop.static_rejections, 2)
+
+    def test_single_measurement_holds_chunk_unless_close_to_edge(self):
+        self.crop.observe(measurement(0, 0, 160))
+        chunk = [sample(1, .1), sample(2, .2)]
+        self.assertEqual([f.ball_roi for f in self.crop.plan(chunk)], [self.seed]*2)
+        self.assertEqual(self.crop.mode, "hold")
+        self.crop.observe(measurement(1, .1, 161))
+        self.assertGreater(self.crop.plan([sample(2, .2), sample(3, .3)])[0].ball_roi[0], 0)
+        other = BallCrop(self.seed, (960, 600))
+        other.observe(measurement(0, 0, 195))
+        self.assertGreater(other.plan(chunk)[0].ball_roi[0], 0)
+
+    def test_coverage_uses_exclusive_edges_and_skips_confirmed_absence(self):
+        import benchmark_stills
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        trace, labels = folder / "trace.csv", folder / "labels.csv"
+        trace.write_text("frame_id,left,top,right,bottom\n1,100,20,300,220\n2,200,20,400,220\n")
+        labels.write_text("clip_id,frame_id,u,v\ndemo,1,100,20\ndemo,2,400,20\ndemo,3,,\n")
+        with patch.object(benchmark_stills, "LABELS", labels):
+            self.assertEqual(benchmark_stills.crop_coverage(trace),
+                             {"visible_inside": 1, "outside_frame_ids": [2]})
 
     def test_dynamic_cli_requires_one_consistent_initial_area(self):
         root = Path(self.enterContext(TemporaryDirectory()))
