@@ -21,6 +21,30 @@ def _response(rgb, kernel):
     return cv2.filter2D(support, -1, kernel, borderType=cv2.BORDER_CONSTANT)  # (H, W)
 
 
+def _disk_kernel():
+    # The disk and surrounding ring each have unit mass before weighting.
+    y, x = np.ogrid[-13:14, -13:14]
+    distance = np.hypot(x, y)  # (27, 27)
+    disk = distance <= 7
+    ring = (distance > 9) & (distance <= 13)
+    return (disk / disk.sum() - 0.8 * ring / ring.sum()).astype(np.float32)
+
+
+_KERNEL = _disk_kernel()
+
+
+def color_scores(crop, diameter):
+    """Rescale the expected ball to 16 pixels and score full disks only."""
+    width, height = crop.size
+    if not 16 <= diameter <= min(width, height) / 2:
+        raise ValueError("Use a crop at least two ball diameters across, diameter >= 16")
+    w, h = round(width * 16 / diameter), round(height * 16 / diameter)
+    small = cv2.resize(np.asarray(crop), (w, h), interpolation=cv2.INTER_AREA)
+    scores = _response(small, _KERNEL)
+    scores[:8] = scores[-8:] = scores[:, :8] = scores[:, -8:] = 0
+    return scores
+
+
 def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
                     threshold=config.BALL_MIN_CONFIDENCE):
     """Search one chronological stream. Only measured centres can produce boxes."""
@@ -30,15 +54,6 @@ def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
         raise ValueError("Use a nonnegative crop at least two ball diameters across, diameter >= 16")
     if not 0 <= threshold <= 1:
         raise ValueError("Ball threshold must be in [0,1]")
-
-    # Rescale the expected ball to 16 pixels. The disk and surrounding ring
-    # each have unit mass before weighting, independent of their pixel counts.
-    w, h = round(width * 16 / diameter), round(height * 16 / diameter)
-    y, x = np.ogrid[-13:14, -13:14]
-    distance = np.hypot(x, y)  # (27, 27)
-    disk = distance <= 7
-    ring = (distance > 9) & (distance <= 13)
-    kernel = (disk / disk.sum() - 0.8 * ring / ring.sum()).astype(np.float32)
     previous = None
 
     def detect(clip_id, frame):
@@ -49,11 +64,8 @@ def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
             raise ValueError("Color window size changed")
         if min(left, top) < 0 or right > frame.image.width or bottom > frame.image.height:
             raise ValueError("Ball search rectangle extends past the original image")
-        crop = np.asarray(frame.image.crop(window))  # (height, width, 3), RGB
-        small = cv2.resize(crop, (w, h), interpolation=cv2.INTER_AREA)
-        scores = _response(small, kernel)
-        # Require a complete ball inside the crop, even if its surround is clipped.
-        scores[:8] = scores[-8:] = scores[:, :8] = scores[:, -8:] = 0
+        scores = color_scores(frame.image.crop(window), diameter)
+        h, w = scores.shape
         _, score, _, (u, v) = cv2.minMaxLoc(scores)
         required = max(threshold, config.COLOR_ACQUIRE_SCORE)
         if previous is not None:

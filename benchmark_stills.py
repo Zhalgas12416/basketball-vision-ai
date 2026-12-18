@@ -163,7 +163,8 @@ def save_dynamic_review(out, name, rows):
     review = read_review(REVIEW)
     previews = {f["id"]: f for f in review["frames"]}
     review["frames"] = []
-    method = "SAM + YOLOX-M" if name == "dynamic_sam" else "YOLOX-M"
+    method = {"dynamic_sam": "SAM + YOLOX-M", "recovered": "SAM + YOLOX-M + offline color recovery",
+              "dynamic_specialist": "YOLOX-M"}[name]
     review["tracker"] = f"{method} moving ball crop (yellow), cached player tracks"
     with (out / f"{name}.csv").open(newline="", encoding="utf-8") as file:
         for row, window in zip(rows, csv.DictReader(file), strict=True):
@@ -171,7 +172,7 @@ def save_dynamic_review(out, name, rows):
             if row.frame_id != int(window["frame_id"]) or frame["t"] != row.timestamp_s:
                 raise ValueError("Crop and preview timelines differ")
             frame["ball_roi"] = [int(window[k]) for k in ("left", "top", "right", "bottom")]
-            frame["ball_source"] = row.source
+            frame["ball_source"] = window.get("recovery") or row.source
             frame["ball"] = None
             if row.bbox_xyxy is not None:
                 l, t, r, b = row.bbox_xyxy

@@ -116,6 +116,22 @@ Inspect the dashed yellow rectangle in `review.html` and the full timeline in `b
 
 For the disconnected GPU experiment, use the SAM environment below and add `--sam`. Each moving SAM window has its own YOLOX-M fallback on misses. Compare to a fixed SAM run with the same initial window and frame IDs. The cached SAM benchmark checks that Windows reports no active network connection. After inference, `coverage.visible_inside` counts labeled centres inside the actual windows and `coverage.outside_frame_ids` lists the remaining visible labels. Coverage helps separate crop drift from detector misses. It does not measure detection accuracy.
 
+### Offline ball recovery
+
+Run this CPU pass on a completed dynamic SAM stills benchmark, keeping the original output folder intact. It needs the same private native PNGs, crop trace, preview and labels as the benchmark. No SAM, video decoding or downloads are required.
+
+```powershell
+& $python recover_stills.py runs/dynamic_sam_02 --out runs/ball_recovery_01 --mask-check
+```
+
+The search uses the original saved crop for each missing frame. For two nearby detections at times (t_0,t_1), the search centre is `p0 + (p1 - p0) * (t - t0) / (t1 - t0)` in source pixels. For gaps up to 0.5 s it searches within 1.5 expected diameters of that point. Only a local peak of the dark-orange disk response can supply a box. A blank crop stays missing. Near the beginning or end, the search radius grows with time from the closest detection. Two adjacent peaks must move consistently before either is accepted. Recovered boxes never anchor another search.
+
+The settings in `configs/config.py` target a dark orange, roughly 32 px ball on this 5 Hz development sample. Other lighting, sampling rates and ball sizes need validation. This offline step can use future observations. It leaves the online crop trajectory unchanged.
+
+- `recovered.parquet` keeps original detections and records new image measurements as fallback rows. Their confidence is a color score, not a probability.
+- `recovered.csv` and `recovered.html` distinguish `bridge` and `edge_pair` measurements from original detections. `decisions.json` records search centres, scores and rejected gaps.
+- `summary.json` scores before and after recovery. With `--mask-check`, each original detection is hidden in turn, keeping all other detections and the crop trace fixed. This tests recovery on the same clip. It cannot establish performance on a new recording.
+
 ### Optional SAM 3.1 experiment
 
 Use a separate Python 3.12 environment for the [pinned Meta revision](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4). These commands target Windows on a BF16-capable NVIDIA GPU. On systems with short path limits, use a short checkout path and a short temporary directory for pip.
