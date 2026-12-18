@@ -60,6 +60,29 @@ An optional `--ball-model weights/ball.onnx` runs a specialist on frames without
 
 For a fixed view you can also use `--ball-roi U1 V1 U2 V2` to run YOLOX on a smaller area when no ball was accepted. Pick a rectangle in original pixel coordinates. This preserves more small-object detail inside the crop. Anything beyond its edges is invisible to this pass. Choose one fallback per experiment. Use `--ball-threshold` to change the default 0.35 gate. A returned box is a candidate until inspected.
 
+### Fixed-camera ball fallback and measurement
+
+For a dark orange ball at a fairly constant apparent size, try the CPU color filter. It needs no weights. Adjust the rectangle and diameter to the original video resolution. This example uses a 640 by 640 crop and a 32-pixel ball.
+
+```powershell
+& $python main.py track $video $marks $seeds --tracker flow --end 17 --ball-color-roi 1130 252 1770 892 --ball-diameter 32 --out runs/color-01
+& $python main.py evaluate-ball runs/color-01/tracks.parquet data/annotations/court_02_ball.csv --tolerance-px 16
+```
+
+The filter rescales the crop to a 16-pixel ball. It scores each location by the mean orange response in a disk minus 0.8 times the mean in a surrounding ring. A new location requires at least 0.56. For up to 60 ms after a detection, a nearby peak can pass at 0.35. The search radius in ball diameters is 0.5 + 24 times the elapsed seconds. Raising `--ball-threshold` also raises the minimum for acquisition. These scores measure color contrast. They are uncalibrated and differ from model confidence scores. See `configs/config.py` for the defaults.
+
+The detector leaves gaps when evidence is weak. Motion blur, hands, similar clothing, lighting changes and crop boundaries can all cause errors. A returned box uses the configured diameter. Never infer possession solely from these boxes.
+
+To compare two runs, label the same original frame IDs in a private CSV. Record the centre in full-resolution pixels. Leave both coordinates empty only for confirmed absence. Omit ambiguous frames entirely. Example with invented data:
+
+```csv
+clip_id,frame_id,u,v
+example,416,1200,780
+example,428,,
+```
+
+The evaluator checks one cached ball row per label, including explicit gaps. A hit has Euclidean centre error at or below the tolerance. Visible labels with no box are missing. Larger errors are misplaced. Median error includes all boxes on visible labels. Only confirmed absences count towards false alarms. Frame coverage alone cannot measure localization quality. Keep a separate interval for evaluation after tuning.
+
 ### Optional SAM 3.1 experiment
 
 Install CUDA PyTorch and the [tested API revision of Meta SAM](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4) separately. Obtain the [access-controlled checkpoint](https://huggingface.co/facebook/sam3.1) through your own account. The local adapter requires BF16-capable CUDA and a local file. It offloads frames to CPU and processes bounded chunks. Peak memory on an 8 GB GPU remains unverified.

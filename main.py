@@ -20,6 +20,10 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
+    evaluate = commands.add_parser("evaluate-ball", help="Check cached ball centres against a CSV")
+    evaluate.add_argument("cache", type=Path)
+    evaluate.add_argument("labels", type=Path)
+    evaluate.add_argument("--tolerance-px", type=float, default=config.BALL_DIAMETER_PX / 2)
     ref = commands.add_parser("reference", help="Extract a full-resolution PNG and timing metadata")
     ref.add_argument("video", type=Path)
     ref.add_argument("--at", type=float, default=config.REFERENCE_TIME_S)
@@ -45,6 +49,10 @@ def arguments():
     fallback.add_argument("--ball-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
                           help="Search this full-resolution rectangle with YOLOX on ball gaps")
     fallback.add_argument("--ball-model", type=Path, help="Local raw YOLOv8 ONNX export")
+    fallback.add_argument("--ball-color-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
+                          help="Search a fixed crop for a dark orange ball on CPU")
+    track.add_argument("--ball-diameter", type=int, default=config.BALL_DIAMETER_PX,
+                       help="Expected ball diameter in original pixels for --ball-color-roi")
     track.add_argument("--ball-class", type=int, default=0, help="Ball index in that model")
     track.add_argument("--ball-size", type=int, default=640)
     track.add_argument("--ball-threshold", type=float, default=config.BALL_MIN_CONFIDENCE)
@@ -105,6 +113,9 @@ def execute(args, out):
     elif args.ball_roi is not None:
         from adapters.yolox import load_ball_roi
         detector = load_ball_roi(args.ball_roi, args.ball_threshold)
+    elif args.ball_color_roi is not None:
+        from adapters.color_ball import load_color_ball
+        detector = load_color_ball(args.ball_color_roi, args.ball_diameter, args.ball_threshold)
     settings = {"tracker": args.tracker, "every": args.every, "end_s": args.end,
                 "ball_model": args.ball_model.name if args.ball_model else None}
     if args.ball_roi:
@@ -112,6 +123,12 @@ def execute(args, out):
         settings.update(ball_roi=args.ball_roi, ball_model="yolox", ball_model_sha256=SHA256)
     if args.ball_model:
         settings.update(ball_size=args.ball_size, ball_class=args.ball_class)
+    if args.ball_color_roi:
+        settings.update(ball_model="color", ball_roi=args.ball_color_roi,
+                        ball_diameter=args.ball_diameter, acquire_score=config.COLOR_ACQUIRE_SCORE,
+                        memory_s=config.COLOR_MEMORY_S, speed_diameters_s=config.COLOR_SPEED_DIAMETERS_S,
+                        red_excess=config.COLOR_RED_EXCESS, red_fade=config.COLOR_RED_FADE,
+                        green_fade=config.COLOR_GREEN_FADE)
     clip = spec["clip_id"]
     with closing(iter_frames(args.video, spec["timestamp_s"], args.end, every=args.every)) as frames:
         if args.tracker == "yolox":
@@ -141,6 +158,16 @@ def execute(args, out):
 def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
+    if args.command == "evaluate-ball":
+        from adapters.ball_evaluation import evaluate_ball
+        from adapters.track_cache import read_tracks
+        try:
+            with args.labels.open(encoding="utf-8-sig", newline="") as labels:
+                result = evaluate_ball(read_tracks(args.cache), labels, args.tolerance_px)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return
     if args.command == "fetch-yolox":
         from adapters.yolox import fetch_model, MODEL
         try:
