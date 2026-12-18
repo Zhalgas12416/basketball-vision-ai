@@ -4,7 +4,7 @@ Targets facebookresearch/sam3 revision a922b94a49a24e442a452361d1cc661bd969d2f4.
 The person prompt also finds spectators and referees. IDs have chunk scope.
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import gc
 import hashlib
 from itertools import batched
@@ -104,7 +104,34 @@ def _observations(output, frame, clip_id, first_id, label, region):
     return rows
 
 
-def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, cuda):
+@contextmanager
+def decoder_attention(torch):
+    """Allow PyTorch SDPA fallbacks when the pinned SAM decoder forces FlashAttention."""
+    if torch.backends.cuda.is_flash_attention_available() and torch.backends.cuda.flash_sdp_enabled():
+        yield "flash"
+        return
+
+    from sam3.model import decoder
+    from torch.nn.attention import SDPBackend
+
+    # use_fa3=False still enters the decoder's flash-only PyTorch context.
+    # Override just its local import during this single-threaded prompt session.
+    original = decoder.sdpa_kernel
+
+    def compatible_kernel(backends, *args, **kwargs):
+        if backends == SDPBackend.FLASH_ATTENTION:
+            backends = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
+        return original(backends, *args, **kwargs)
+
+    decoder.sdpa_kernel = compatible_kernel
+    try:
+        yield "efficient_or_math"
+    finally:
+        decoder.sdpa_kernel = original
+
+
+def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, torch):
+    cuda = torch.cuda
     for chunk in batched(frames, chunk_size):
         first = chunk[0]
         if any(f.image.size != first.image.size for f in chunk):
@@ -124,19 +151,22 @@ def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, cu
             state = model.init_state(resource_path=images, offload_video_to_cpu=True,
                                      async_loading_frames=False)
             try:
-                model.add_prompt(inference_state=state, frame_idx=0, text_str=prompt)
-                stream = model.propagate_in_video(
-                    inference_state=state, start_frame_idx=0,
-                    max_frame_num_to_track=len(chunk), reverse=False,
-                )
-                with closing(stream):
-                    for index, (frame, result) in enumerate(zip(chunk, stream, strict=True)):
-                        local_id, output = result
-                        if local_id != index:
-                            raise ValueError("SAM output does not match the input frame order")
-                        rows[index].extend(_observations(output, frame, clip_id, first.frame_id,
-                                                         label, region))
-                        del output, result
+                with decoder_attention(torch) as policy:
+                    if metrics is not None:
+                        metrics["decoder_attention_policy"] = policy
+                    model.add_prompt(inference_state=state, frame_idx=0, text_str=prompt)
+                    stream = model.propagate_in_video(
+                        inference_state=state, start_frame_idx=0,
+                        max_frame_num_to_track=len(chunk), reverse=False,
+                    )
+                    with closing(stream):
+                        for index, (frame, result) in enumerate(zip(chunk, stream, strict=True)):
+                            local_id, output = result
+                            if local_id != index:
+                                raise ValueError("SAM output does not match the input frame order")
+                            rows[index].extend(_observations(output, frame, clip_id, first.frame_id,
+                                                             label, region))
+                            del output, result
             finally:
                 state.clear()
                 del images, state
@@ -203,7 +233,7 @@ def track_sam(frames, clip_id, checkpoint, *, prompt="person", chunk_size=8,
                 torch.cuda.synchronize()
                 metrics["load_seconds"] = perf_counter() - start
             yield from _sessions(predictor.model, frames, clip_id, prompts, chunk_size,
-                                 ball_roi, metrics, torch.cuda)
+                                 ball_roi, metrics, torch)
         finally:
             # Upstream enters two process-lifetime autocasts in its constructors.
             # Restore the caller's CUDA context in reverse order before the next pass.

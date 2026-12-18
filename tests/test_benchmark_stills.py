@@ -1,6 +1,9 @@
 """Cached benchmark checks without GPU, network, footage or weights."""
 
 from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,6 +15,21 @@ from adapters.video import VideoFrame
 
 
 class StillTests(unittest.TestCase):
+    def test_reuse_requires_matching_timeline(self):
+        frames = [VideoFrame(416, 7., Image.new("RGB", (960, 600)))]
+        rows = [Observation("court_02", 416, 7., "basketball", None, "missing")]
+        result = {"frames": 1, "input_size": [960, 600], "source_region": bench.FULL,
+                  "primary": {"missing": 1}}
+        report = {"clip_id": "court_02", "threshold": bench.BALL_MIN_CONFIDENCE,
+                  "source_size": bench.FULL[2:], "stride": 12, "specialist": {"preview": result}}
+        with TemporaryDirectory() as temp, patch.object(bench, "score", return_value=result["primary"]):
+            path = Path(temp)
+            (path / "summary.json").write_text(json.dumps(report))
+            bench.write_tracks(path / "specialist_preview.parquet", rows)
+            self.assertEqual(bench.previous_specialist(path, "preview", frames)[1], rows)
+            with self.assertRaisesRegex(ValueError, "Incompatible"):
+                bench.previous_specialist(path, "preview", [VideoFrame(416, 8., frames[0].image)])
+
     def test_coordinates_use_exact_crop_span(self):
         row = Observation("court_02", 416, 7, "basketball", (0, 0, 213, 213), "sam", .75)
         self.assertEqual(bench.restore(row, (213, 213), bench.ROI).bbox_xyxy, bench.ROI)

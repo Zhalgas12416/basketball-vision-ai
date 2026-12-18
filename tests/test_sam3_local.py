@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from adapters.base_tracker import decode_mask
-from adapters.sam3_local_adapter import track_sam
+from adapters.sam3_local_adapter import decoder_attention, track_sam
 from adapters.video import VideoFrame
 from adapters.track_cache import read_tracks
 from main import main
@@ -91,6 +91,29 @@ class SamTests(unittest.TestCase):
         next(stream)
         stream.close()
         self.assert_clean()
+
+    def test_decoder_fallback_restores_selector_on_error(self):
+        model, attention = MagicMock(), MagicMock()
+        decoder = model.decoder
+        selector = decoder.sdpa_kernel
+        backend = attention.SDPBackend
+        self.torch.backends.cuda.is_flash_attention_available.return_value = False
+        with patch.dict(sys.modules, {"sam3.model": model, "torch.nn.attention": attention}):
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                with decoder_attention(self.torch) as policy:
+                    self.assertEqual(policy, "efficient_or_math")
+                    decoder.sdpa_kernel(backend.FLASH_ATTENTION)
+                    selector.assert_called_once_with([backend.EFFICIENT_ATTENTION, backend.MATH])
+                    decoder.sdpa_kernel(backend.MATH)
+                    selector.assert_called_with(backend.MATH)
+                    raise RuntimeError("stop")
+            self.assertIs(decoder.sdpa_kernel, selector)
+
+    def test_supported_flash_preserves_upstream_policy(self):
+        self.torch.backends.cuda.is_flash_attention_available.return_value = True
+        self.torch.backends.cuda.flash_sdp_enabled.return_value = True
+        with decoder_attention(self.torch) as policy:
+            self.assertEqual(policy, "flash")
 
     def test_prompt_failure_releases_state(self):
         self.model.add_prompt.side_effect = RuntimeError("inference failed")

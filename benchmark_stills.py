@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 from time import perf_counter
 
 from PIL import Image
@@ -17,7 +18,7 @@ from adapters.ball_detector import merge_ball
 from adapters.ball_evaluation import evaluate_ball
 from adapters.basketball_yolox import load_specialist
 from adapters.sam3_local_adapter import track_sam
-from adapters.track_cache import write_tracks
+from adapters.track_cache import read_tracks, write_tracks
 from adapters.video import VideoFrame
 from configs.config import BALL_MIN_CONFIDENCE
 from visualization.review import read_review
@@ -115,9 +116,30 @@ def run_view(frames, name, sam, fallback=None):
     return metrics, combined
 
 
+def previous_specialist(folder, name, frames):
+    """Validate a completed CPU pass before reusing it on the same recording."""
+    report = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    result = report["specialist"][name]
+    rows = list(read_tracks(folder / f"specialist_{name}.parquet"))
+    expected = FULL if name == "preview" else ROI
+    if (report["clip_id"] != "court_02" or report["stride"] != 12
+            or report["threshold"] != BALL_MIN_CONFIDENCE or tuple(report["source_size"]) != FULL[2:]
+            or tuple(result["input_size"]) != frames[0].image.size
+            or tuple(result["source_region"]) != expected
+            or result["frames"] != len(frames) or len(rows) != len(frames)
+            or any(r.clip_id != "court_02" or r.label != "basketball"
+                   or r.source not in ("fallback", "missing")
+                   or (r.frame_id, r.timestamp_s) != (f.frame_id, f.timestamp_s)
+                   for r, f in zip(rows, frames))
+            or result["primary"] != score(rows)):
+        raise ValueError(f"Incompatible saved specialist results for {name}")
+    return result, rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sam", action="store_true", help="Also benchmark SAM while disconnected")
+    parser.add_argument("--reuse-specialist", type=Path, help="Reuse the CPU results of an earlier run")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.sam:
@@ -126,14 +148,21 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     report = {"clip_id": "court_02", "stride": 12, "threshold": BALL_MIN_CONFIDENCE,
               "source_size": FULL[2:], "specialist": {}}
+    if args.reuse_specialist:
+        report["specialist_reused_from"] = args.reuse_specialist.name
 
     def save():
-        (args.out / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False)
-                                               + "\n", encoding="utf-8")
+        temporary = args.out / "summary.tmp"
+        temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        temporary.replace(args.out / "summary.json")
 
     for name, frames in views.items():
-        print("YOLOX-M", name, flush=True)
-        result, rows = run_view(frames, name, False)
+        if args.reuse_specialist:
+            print("Checking cached YOLOX-M", name, flush=True)
+            result, rows = previous_specialist(args.reuse_specialist, name, frames)
+        else:
+            print("YOLOX-M", name, flush=True)
+            result, rows = run_view(frames, name, False)
         report["specialist"][name] = result
         if name == "native_crop":
             fallback = {r.frame_id: r for r in rows}
@@ -141,24 +170,41 @@ def main():
         save()
     if args.sam:
         report["sam"] = {}
-        for name, frames in views.items():
-            print("SAM 3.1", name, flush=True)
-            result, rows = run_view(frames, name, True, fallback)
-            report["sam"][name] = result
-            write_tracks(args.out / f"sam_{name}.parquet", rows)
+        try:
+            run_sam(views, fallback, report, args.out, save)
+        except (Exception, KeyboardInterrupt):
+            report["status"] = "interrupted"
+            (args.out / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
             save()
-        require_disconnected()
-        print("Checking all three prompts on four full-view previews", flush=True)
-        gpu = {}
-        totals = {"player": 0, "basketball": 0, "hoop": 0}
-        for _, rows in track_sam(views["preview"][:4], "court_02", CHECKPOINT,
-                                 targets=tuple(totals), chunk_size=4, metrics=gpu):
-            for row in rows:
-                totals[row.label] += 1
-        report["three_prompts"] = {"gpu": gpu, "observations": totals}
-        save()
+            raise
+    report["status"] = "finished"
+    save()
     print(json.dumps(report, indent=2))
     print("Finished.", args.out / "summary.json")
+
+
+def run_sam(views, fallback, report, out, save):
+    # Checkpoint progress before each GPU pass, including the first one.
+    for name, frames in views.items():
+        report["status"] = "sam_" + name
+        save()
+        print("SAM 3.1", name, flush=True)
+        result, rows = run_view(frames, name, True, fallback)
+        report["sam"][name] = result
+        write_tracks(out / f"sam_{name}.parquet", rows)
+        save()
+    report["status"] = "three_prompts"
+    save()
+    require_disconnected()
+    print("Checking all three prompts on four full-view previews", flush=True)
+    gpu = {}
+    totals = {"player": 0, "basketball": 0, "hoop": 0}
+    for _, rows in track_sam(views["preview"][:4], "court_02", CHECKPOINT,
+                             targets=tuple(totals), chunk_size=4, metrics=gpu):
+        for row in rows:
+            totals[row.label] += 1
+    report["three_prompts"] = {"gpu": gpu, "observations": totals}
+    save()
 
 
 if __name__ == "__main__":
