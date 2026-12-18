@@ -85,7 +85,15 @@ def arguments():
     for command in (track, retrack):
         command.add_argument("--appearance", action="store_true",
                              help="Use clear jersey samples to help match YOLOX or SAM players")
-    for command in (ref, fit, demo, track, replay, analyze, retrack):
+    identify = commands.add_parser("identify", help="Read jerseys and link cached player tracks")
+    identify.add_argument("run", type=Path)
+    reader = identify.add_mutually_exclusive_group(required=True)
+    reader.add_argument("--templates", type=Path, help="Local team/number/frame.png examples")
+    reader.add_argument("--smolvlm", type=Path, help="Local SmolVLM2 directory for 4-bit CUDA OCR")
+    identify.add_argument("--native", type=Path, help="Optional cache of f<frame_id>.png stills")
+    identify.add_argument("--region", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
+                          help="Source pixel edges of the native stills")
+    for command in (ref, fit, demo, track, replay, analyze, retrack, identify):
         command.add_argument("--out", type=Path, required=True, help="New output folder")
     return parser
 
@@ -95,6 +103,11 @@ def read_json(path):
 
 
 def execute(args, out):
+    if args.command == "identify":
+        from identify_run import identify
+        return identify(args.run, out, templates=args.templates, smolvlm=args.smolvlm,
+                        native=args.native, region=args.region)
+
     if args.command == "retrack":
         from pipeline import retrack_players
         return retrack_players(args.run, out, args.player_gap, appearance=args.appearance)

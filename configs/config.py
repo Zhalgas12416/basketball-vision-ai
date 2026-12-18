@@ -55,6 +55,22 @@ TEAM_MIN_SAMPLES = 3
 TEAM_MIN_AGREEMENT = 0.80
 TEAM_MIN_SEPARATION = 0.18
 
+# Offline jersey readings and tracklet association. Times are presentation seconds.
+JERSEY_INTERVAL_S = 0.15
+JERSEY_MIN_VOTES = 2
+JERSEY_MIN_AGREEMENT = 0.75
+JERSEY_MIN_CORRELATION = 0.78
+JERSEY_MIN_MARGIN = 0.08
+JERSEY_HEIGHTS = (0.10, 0.12, 0.14, 0.16)  # fractions of player height
+JERSEY_WIDTH_SCALES = (0.70, 0.85, 1.0, 1.05)
+JERSEY_BATCH_SIZE = 2
+JERSEY_MAX_PREVIEW_ERROR = 20  # 99th percentile of downsampled RGB differences
+SEGMENT_MAX_GAP_S = 0.16
+SEGMENT_JITTER = 0.25  # player heights
+STITCH_MAX_GAP_S = 1.5
+STITCH_SPEED = 2.0  # player heights per second
+STITCH_MAX_TAIL_S = 0.25
+
 # Provisional possession, in original pixels scaled by each player's height
 CONTROL_RADIUS = 0.32
 CONTROL_MARGIN = 0.06

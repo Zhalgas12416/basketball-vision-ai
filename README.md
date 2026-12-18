@@ -1,6 +1,6 @@
 # basketball-vision-ai
 
-Review basketball clips from a fixed camera. The pipeline tracks people and the ball, projects feet onto a calibrated floor plane and estimates team colours and player control. Temporary IDs can change during play. Jersey recognition, persistent identities, shot outcomes and verified box scores are future work.
+Review basketball clips from a fixed camera. The pipeline tracks people and the ball, projects feet onto a calibrated floor plane and estimates team colours and player control. An optional offline pass reads jerseys and links player IDs within a clip. Cross-game identities, shot outcomes and verified box scores are future work.
 
 ## Run the offline demo
 
@@ -189,6 +189,41 @@ $trial = @("--end", "17", "--every", "12", "--sam-targets", "basketball", "--bal
 ```
 
 Compare `ball_evaluation.primary` for the two SAM runs and `ball_evaluation.combined` for the effect of filling gaps. In `summary.json`, `settings.gpu` records model load time, synchronized wall time per prompt (including preprocessing and mask encoding), and peak PyTorch allocated and reserved memory in MiB. These peaks include model loading and exclude memory held by other processes. A successful import or synthetic run cannot establish the memory required by a full game.
+
+## Identify teammates across tracking gaps
+
+Run `identify` on a tracking or retracking folder after the detector exits. It reads the cached observations and uses the preview timeline to select sharp, isolated torsos. Two kit clusters are required. Team A has the darker average kit. The letters are local to this clip.
+
+### CPU reader with labelled examples
+
+Save tight PNG crops of the entire printed number with a small border in `data/jerseys/<team>/<number>/<frame_id>.png`. For example, use `data/jerseys/B/04/320.png` for a shirt printed **04**. Keep leading zeros. Include competing numbers in each kit and different poses where possible. All template frame IDs are excluded from voting. The reader can only recognize numbers represented for that team. Unseen numbers may still look like known ones.
+
+```powershell
+& $python main.py identify runs/appearance-01 --templates data/jerseys --out runs/identified-01
+& $python main.py analyze runs/identified-01 --out runs/analysis-01
+```
+
+By default OCR uses the JPEG previews. For clearer numbers, add `--native data/stills --region 650 100 2150 1250` to the first command, replacing the example edges with your crop's original pixel coordinates. Each native `f<frame_id>.png` must cover that exact rectangle. The right and bottom edges are exclusive. Only matching preview IDs with available PNGs are sampled. The code checks dimensions and compares each downsampled still against the preview. It skips a torso cut off by the region.
+
+The CPU reader slides each scaled number over the upper body and computes normalized correlation after subtracting each patch's mean. A candidate must score at least 0.78 and beat the next distinct number by 0.08. Correlations are similarity scores, not probabilities.
+
+### Optional local SmolVLM2 reader
+
+Use a separate Python 3.12 environment with the base requirements, CUDA PyTorch, matching torchvision, `transformers==4.57.1`, `accelerate` and `bitsandbytes`. Supply a complete local [SmolVLM2](https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct) directory including the processor, chat template and safetensors. Keep the device disconnected during trained inference. This experimental path needs validation on the target GPU.
+
+```powershell
+& $python main.py identify runs/appearance-01 --smolvlm weights/SmolVLM2 --out runs/identified-vlm
+```
+
+The adapter loads local files only, uses 4-bit weights with FP16 computation and batches two crops. It decodes the generated suffix and accepts only one or two digits. Both readers use the same voting and motion checks.
+
+### Audit identity decisions
+
+1. A jump or gap splits a temporary ID into segments. A brief outlier followed by a return is left unlabelled. Each segment needs at least two matching readings, at least 75% agreement and no competing number with two votes. Samples are at least 0.15 seconds apart.
+2. Only equal team and number pairs can join. Compare image-centre travel and constant-velocity prediction error in player heights. Both must stay within `0.25 + 2 × elapsed_seconds` over at most 1.5 seconds. Size changes over a factor of two block a join. These gates assume a fixed camera.
+3. A short overlap can be trimmed at a detection gap if the trailing portion has no supporting readings and the remaining motion is plausible. Other overlaps with the same team and number withhold both assignments. A suffix such as `B#4-2` marks a separate, unlinked segment.
+
+Use **Focus** in `review.html` to follow the new IDs. Inspect `identities.csv` for the original ID, segment, kit, sampling status, individual reads and final ID. Blank reads indicate no accepted evidence on that frame. Unconfirmed rows keep their original IDs. The new Parquet and position files use the resulting IDs and preserve measured coordinates. The input run is unchanged. `summary.json` reports links, conflicts and coverage. Evaluate accuracy on separately labelled footage before relying on these identities for statistics.
 
 ## Estimate team colours and player control
 
