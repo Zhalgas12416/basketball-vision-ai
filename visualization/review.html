@@ -169,6 +169,11 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
       row.cells[0].style.color=c;
       if (!inside) row.cells[3].style.color='#ffcf62';
     }
+    if (f.ball_roi) {
+      const [l,t,r,b] = f.ball_roi;
+      box.save(); box.strokeStyle='#ffe878'; box.lineWidth=3; box.setLineDash([12,7]);
+      box.strokeRect(k*l,k*t,k*(r-l),k*(b-t)); box.restore();
+    }
     for (const [l,t,r,b] of (f.hoops || [])) {
       box.strokeStyle='#f5a5d1'; box.lineWidth=3;
       box.strokeRect(k*l,k*t,k*(r-l),k*(b-t));

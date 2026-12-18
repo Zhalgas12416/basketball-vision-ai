@@ -4,6 +4,12 @@ REFERENCE_TIME_S = 7.0
 TEMPLATE_MIN_SCORE = 0.65
 SEARCH_RADIUS_PX = 48
 BALL_MIN_CONFIDENCE = 0.35
+# Dynamic crop motion in original pixels and presentation seconds.
+CROP_LEAD_S = 0.20
+CROP_MAX_SPEED_PX_S = 1600.0
+CROP_LOST_S = 0.75
+CROP_TILE_OVERLAP = 0.25
+CROP_CENTER_FRACTION = 0.5  # hold the window while the forecast stays in its central half
 # Fixed-view dark orange ball. Thresholds are image scores, not probabilities.
 BALL_DIAMETER_PX = 32
 COLOR_ACQUIRE_SCORE = 0.56

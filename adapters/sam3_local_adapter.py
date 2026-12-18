@@ -130,9 +130,11 @@ def decoder_attention(torch):
         decoder.sdpa_kernel = original
 
 
-def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, torch):
+def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, torch, dynamic_crop):
     cuda = torch.cuda
     for chunk in batched(frames, chunk_size):
+        if dynamic_crop is not None:
+            chunk = dynamic_crop.plan(chunk)
         first = chunk[0]
         if any(f.image.size != first.image.size for f in chunk):
             raise ValueError("SAM frames in the same session must have equal resolution")
@@ -143,11 +145,13 @@ def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, to
         # A new text prompt can replace an earlier one in the same state.
         # Share weights, but finish and release each concept before starting the next.
         for label, prompt in prompts.items():
-            region = ball_roi if label == "basketball" and ball_roi else full
+            regions = [(f.ball_roi or ball_roi or full) if label == "basketball" else full
+                       for f in chunk]
             if metrics is not None:
                 cuda.synchronize()
                 start = perf_counter()
-            images = [f.image if region == full else f.image.crop(region) for f in chunk]
+            images = [f.image if roi == full else f.image.crop(roi)
+                      for f, roi in zip(chunk, regions)]
             state = model.init_state(resource_path=images, offload_video_to_cpu=True,
                                      async_loading_frames=False)
             try:
@@ -165,7 +169,7 @@ def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, to
                             if local_id != index:
                                 raise ValueError("SAM output does not match the input frame order")
                             rows[index].extend(_observations(output, frame, clip_id, first.frame_id,
-                                                             label, region))
+                                                             label, regions[index]))
                             del output, result
             finally:
                 state.clear()
@@ -180,7 +184,7 @@ def _sessions(model, frames, clip_id, prompts, chunk_size, ball_roi, metrics, to
 
 
 def track_sam(frames, clip_id, checkpoint, *, prompt="person", chunk_size=8,
-              targets=("player",), ball_roi=None, metrics=None):
+              targets=("player",), ball_roi=None, metrics=None, dynamic_crop=None):
     """Yield (VideoFrame, observations). Close the generator on early exit.
 
     Provide a local merged SAM 3.1 checkpoint and CUDA PyTorch with BF16 support.
@@ -194,6 +198,8 @@ def track_sam(frames, clip_id, checkpoint, *, prompt="person", chunk_size=8,
             or any(label not in PROMPTS for label in targets)):
         raise ValueError("Choose distinct SAM targets from player, basketball and hoop")
     prompts = {k: prompt.strip() if k == "player" else PROMPTS[k] for k in targets}
+    if dynamic_crop is not None and ("basketball" not in targets or ball_roi is not None):
+        raise ValueError("Dynamic SAM crops require a basketball target and no fixed crop")
     if ball_roi is not None:
         if ("basketball" not in targets or len(ball_roi) != 4
                 or any(type(v) is not int for v in ball_roi)
@@ -233,7 +239,7 @@ def track_sam(frames, clip_id, checkpoint, *, prompt="person", chunk_size=8,
                 torch.cuda.synchronize()
                 metrics["load_seconds"] = perf_counter() - start
             yield from _sessions(predictor.model, frames, clip_id, prompts, chunk_size,
-                                 ball_roi, metrics, torch)
+                                 ball_roi, metrics, torch, dynamic_crop)
         finally:
             # Upstream enters two process-lifetime autocasts in its constructors.
             # Restore the caller's CUDA context in reverse order before the next pass.

@@ -91,6 +91,27 @@ example,428,,
 
 The evaluator checks one cached ball row per label, including explicit gaps. A hit has Euclidean centre error at or below the tolerance. Visible labels with no box are missing. Larger errors are misplaced. Median error includes all boxes on visible labels. Only confirmed absences count towards false alarms. Frame coverage alone cannot measure localization quality. Keep a separate interval for evaluation after tuning.
 
+### Dynamic ball cropping
+
+Add `--dynamic-ball` to make the initial rectangle follow accepted ball detections. Keep the flag off for the fixed baseline. Use the same starting rectangle for all enabled crop detectors. The color filter and basketball YOLOX-M both follow the window. SAM uses it only for the basketball prompt. A SAM run with `--specialist-roi` alone can use that rectangle to initialize both detectors. Generic `--ball-roi` and `--ball-model` are incompatible with dynamic mode.
+
+```powershell
+& $python main.py track $video $marks $seeds --tracker flow --end 17 --dynamic-ball --ball-color-roi 1130 252 1770 892 --specialist-roi 1130 252 1770 892 --ball-labels $labels --out runs/moving-01
+```
+
+All coordinates are original pixel edges. The last two accepted box centres give velocity in pixels per second, using the difference between presentation timestamps. The forecast adds velocity times elapsed time to the last centre. The default speed cap is 1600 px/s and the forecast stops at 0.2 s or one third of the crop span per axis. The controller holds the window while the forecast stays inside its central half, then recentres and clips the origin to preserve the input size. Tune the motion settings in `configs/config.py` for your resolution.
+
+CPU detectors update every frame. SAM forecasts one window per frame from information available before each chunk. Shorter chunks provide faster feedback and more ID resets. After 0.75 s without a measurement, search alternates between the initial rectangle and overlapping tiles, one per CPU frame or SAM chunk. A long gap resets velocity on reacquisition. Forecasts never produce ball boxes. A wrong detection can steer the next search away from the play.
+
+Inspect the dashed yellow rectangle in `review.html` and the full timeline in `ball_crops.csv`. A separate cached experiment uses 50 private lossless stills from the development clip. The search is restricted to the original-pixel rectangle (650, 100, 2150, 1250) covered by those stills. It writes a replay, trace and Parquet cache for each dynamic run.
+
+```powershell
+& $python benchmark_stills.py --dynamic-ball --out runs/dynamic-default
+& $python benchmark_stills.py --dynamic-ball --seed-roi 1120 580 1760 1220 --out runs/dynamic-center
+```
+
+For the disconnected GPU experiment, use the SAM environment below and add `--sam`. Each moving SAM window has its own YOLOX-M fallback on misses. Compare to a fixed SAM run with the same initial window and frame IDs. The cached SAM benchmark checks that Windows reports no active network connection.
+
 ### Optional SAM 3.1 experiment
 
 Use a separate Python 3.12 environment for the [pinned Meta revision](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4). These commands target Windows on a BF16-capable NVIDIA GPU. On systems with short path limits, use a short checkout path and a short temporary directory for pip.

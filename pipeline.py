@@ -1,6 +1,7 @@
 """A fixed-camera trial. Each primary tracker yields (VideoFrame, observations)."""
 
 from collections import Counter
+from contextlib import ExitStack
 import csv
 from itertools import groupby
 import json
@@ -62,7 +63,7 @@ def export_positions(cache, model, csv_path):
 
 
 def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
-              ball_threshold=BALL_MIN_CONFIDENCE):
+              ball_threshold=BALL_MIN_CONFIDENCE, dynamic_crop=None):
     """Consume an ordered stream, retaining just one frame and one Parquet batch."""
     ref = model["reference"]
     output = Path(output)
@@ -86,6 +87,9 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
             if index <= last_frame or time <= last_time:
                 raise ValueError("Expected strictly increasing frame IDs and timestamps")
             last_frame, last_time = index, time
+            if dynamic_crop is not None and frame.ball_roi is None:
+                # SAM already planned its input chunk. CPU-only detectors plan one frame.
+                frame, = dynamic_crop.plan((frame,))
 
             # The fallback only sees frames for which no primary ball survived.
             def fallback(clip_id, _index, _time):
@@ -101,6 +105,9 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
                 if row.mask_rle and row.mask_rle["size"] != [frame.image.height, frame.image.width]:
                     raise ValueError(f"Mask size differs from the frame at {index}")
             ball = rows[-1]
+            if dynamic_crop is not None:
+                trace.writerow([index, time, dynamic_crop.mode, *frame.ball_roi, ball.source])
+                dynamic_crop.observe(ball)
             hoops = [r.bbox_xyxy for r in rows if r.label == "hoop"]
             stats["frames_with_hoop"] += bool(hoops)
             player_ids = [r.temp_track_id for r in rows if r.label == "player"]
@@ -116,7 +123,8 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
                     center = np.asarray(ball.bbox_xyxy).reshape(2, 2).mean(axis=0).tolist()
                 if first:
                     save_overlay(output / "overlay.png", frame.image, model, players, center)
-                append(frame, players, center, hoops=hoops, ball_source=ball.source)
+                append(frame, players, center, hoops=hoops, ball_source=ball.source,
+                       ball_roi=frame.ball_roi)
                 stats["preview_frames"] += 1
                 # Use source time, so timestamp gaps never speed up playback.
                 slot = int((time - ref["timestamp_s"]) * PREVIEW_HZ + 1e-7)
@@ -127,7 +135,12 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
 
     cache = output / "tracks.parquet"
     tracker = "demo" if stats["settings"].get("synthetic") else stats["settings"].get("tracker", "template")
-    with review_file(output / "review.html", ref, tracker) as append:
+    with ExitStack() as stack:
+        append = stack.enter_context(review_file(output / "review.html", ref, tracker))
+        if dynamic_crop is not None:
+            trace = csv.writer(stack.enter_context(
+                (output / "ball_crops.csv").open("w", newline="", encoding="utf-8")))
+            trace.writerow(["frame_id", "timestamp_s", "mode", "left", "top", "right", "bottom", "source"])
         stats["rows"] = write_tracks(cache, observations(append))
     stats["positions"] = export_positions(cache, model, output / "positions.csv")
     save_json(output / "calibration.json", model)

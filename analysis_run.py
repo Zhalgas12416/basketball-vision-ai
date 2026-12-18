@@ -89,6 +89,9 @@ def analyze(run, ball_run, excluded, out):
         seen.add(ball.frame_id)
         frame["ball"] = None
         frame["ball_source"] = ball.source
+        if ball_run is not None:
+            # The base preview's search window belongs to its original ball stream.
+            frame.pop("ball_roi", None)
         if ball.bbox_xyxy:
             l, t, r, b = ball.bbox_xyxy
             frame["ball"] = [(l + r)/2, (t + b)/2]

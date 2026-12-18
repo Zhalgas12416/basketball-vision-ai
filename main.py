@@ -47,6 +47,8 @@ def arguments():
                        help="Run these SAM concepts sequentially (default all three)")
     track.add_argument("--sam-ball-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
                        help="Restrict only the SAM basketball session to a source pixel crop")
+    track.add_argument("--dynamic-ball", action="store_true",
+                       help="Move the initial SAM, color or specialist crop using accepted ball centres")
     track.add_argument("--ball-labels", type=Path,
                        help="Evaluate accepted primary and final ball centres against this private CSV")
     track.add_argument("--tolerance-px", type=float, default=config.BALL_DIAMETER_PX / 2)
@@ -62,7 +64,7 @@ def arguments():
                           help="Search this full-resolution rectangle with YOLOX on ball gaps")
     fallback.add_argument("--ball-model", type=Path, help="Local raw YOLOv8 ONNX export")
     fallback.add_argument("--ball-color-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
-                          help="Search a fixed crop for a dark orange ball on CPU")
+                          help="Search a crop for a dark orange ball on CPU")
     track.add_argument("--ball-diameter", type=int, default=config.BALL_DIAMETER_PX,
                        help="Expected ball diameter in original pixels for --ball-color-roi")
     track.add_argument("--ball-class", type=int, default=0, help="Ball index in that model")
@@ -128,6 +130,18 @@ def execute(args, out):
         raise ValueError("SAM options require --tracker sam")
     if args.specialist_roi and (args.ball_model or args.ball_roi):
         raise ValueError("Only --ball-color-roi can precede --specialist-roi")
+    dynamic_crop = None
+    sam_ball = args.tracker == "sam" and (not args.sam_targets or "basketball" in args.sam_targets)
+    if args.dynamic_ball:
+        from adapters.ball_crop import BallCrop
+        regions = {tuple(roi) for roi in (args.sam_ball_roi, args.ball_color_roi, args.specialist_roi)
+                   if roi is not None}
+        if args.ball_roi or args.ball_model or len(regions) != 1:
+            raise ValueError("Use one shared initial crop with --sam-ball-roi, --ball-color-roi "
+                             "or --specialist-roi for --dynamic-ball")
+        if args.sam_ball_roi and not sam_ball:
+            raise ValueError("--sam-ball-roi requires a SAM basketball target")
+        dynamic_crop = BallCrop(regions.pop(), spec["image_size"])
     seeds = read_json(args.seeds) if seeded else None
     detector = None
     if args.ball_model is not None:
@@ -142,6 +156,11 @@ def execute(args, out):
         detector = load_color_ball(args.ball_color_roi, args.ball_diameter, args.ball_threshold)
     settings = {"tracker": args.tracker, "every": args.every, "end_s": args.end,
                 "ball_model": args.ball_model.name if args.ball_model else None}
+    if dynamic_crop is not None:
+        settings["dynamic_ball"] = dict(seed=dynamic_crop.seed, lead_s=config.CROP_LEAD_S,
+                                        max_speed_px_s=config.CROP_MAX_SPEED_PX_S,
+                                        lost_s=config.CROP_LOST_S, overlap=config.CROP_TILE_OVERLAP,
+                                        center_fraction=config.CROP_CENTER_FRACTION)
     if args.ball_roi:
         from adapters.yolox import SHA256
         settings.update(ball_roi=args.ball_roi, ball_model="yolox", ball_model_sha256=SHA256)
@@ -175,7 +194,8 @@ def execute(args, out):
                             prompts={k: PROMPTS[k] for k in targets},
                             sam_ball_roi=args.sam_ball_roi, gpu={})
             stream = track_sam(frames, clip, args.checkpoint, chunk_size=args.chunk_size,
-                               targets=targets, ball_roi=args.sam_ball_roi, metrics=settings["gpu"])
+                               targets=targets, ball_roi=None if dynamic_crop else args.sam_ball_roi,
+                               dynamic_crop=dynamic_crop if sam_ball else None, metrics=settings["gpu"])
         elif args.tracker == "flow":
             from adapters.flow_tracker import track_flow
             settings.update(seeds=seeds)
@@ -186,7 +206,7 @@ def execute(args, out):
                                    search_radius=args.radius)
         with closing(stream):
             result = run_trial(stream, model, out, detect_ball=detector, settings=settings,
-                               ball_threshold=args.ball_threshold)
+                               ball_threshold=args.ball_threshold, dynamic_crop=dynamic_crop)
     if args.ball_labels:
         from adapters.ball_evaluation import compare_ball
         with args.ball_labels.open(encoding="utf-8-sig", newline="") as labels:

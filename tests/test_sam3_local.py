@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from adapters.base_tracker import decode_mask
+from adapters.ball_crop import BallCrop
 from adapters.sam3_local_adapter import decoder_attention, track_sam
 from adapters.video import VideoFrame
 from adapters.track_cache import read_tracks
@@ -218,6 +219,33 @@ class SamTests(unittest.TestCase):
                               (("basketball",), (0, 0, 9, 4))]:
             with self.subTest(targets=targets, crop=crop), self.assertRaises(ValueError):
                 list(track_sam(self.frames, "court", self.path, targets=targets, ball_roi=crop))
+
+    def test_dynamic_offsets_restore_each_mask_in_a_chunk(self):
+        frames = [VideoFrame(i, i/10, Image.new("RGB", (20, 4))) for i in range(4)]
+        crop = BallCrop((0, 0, 8, 4), (20, 4))
+
+        def propagate(**kwargs):
+            for i, image in enumerate(kwargs["inference_state"]["frames"]):
+                self.assertEqual(image.size, (8, 4))
+                result = output()
+                result["out_boxes_xywh"][0, 0] += i/8
+                result["out_binary_masks"] = np.roll(result["out_binary_masks"], i, axis=2)
+                yield i, result
+
+        self.model.propagate_in_video.side_effect = propagate
+        offsets = []
+        for frame, rows in track_sam(frames, "court", self.path, chunk_size=2,
+                                     targets=("basketball",), dynamic_crop=crop):
+            row, = rows
+            offsets.append(frame.ball_roi[0])
+            crop.observe(row)
+            x = offsets[-1] + 2 + frame.frame_id % 2
+            self.assertEqual(row.bbox_xyxy, (x, 1, x+4, 4))
+            expected = np.zeros((4, 20), dtype=bool)
+            expected[1:, x:x+4] = True
+            np.testing.assert_array_equal(decode_mask(row.mask_rle), expected)
+        self.assertEqual(offsets, [0, 0, 0, 3])
+        self.assert_clean()
 
     def test_cli_preserves_primary_gaps_for_fair_fallback_scoring(self):
         folder = self.path.parent

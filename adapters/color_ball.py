@@ -1,4 +1,4 @@
-"""Optional CPU fallback for a dark orange ball in a fixed camera crop."""
+"""Optional CPU fallback for a dark orange ball in a fixed or moving crop."""
 
 import cv2
 import numpy as np
@@ -43,9 +43,13 @@ def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
 
     def detect(clip_id, frame):
         nonlocal previous
-        if right > frame.image.width or bottom > frame.image.height:
+        window = frame.ball_roi or region
+        left, top, right, bottom = window
+        if (right - left, bottom - top) != (width, height):
+            raise ValueError("Color window size changed")
+        if min(left, top) < 0 or right > frame.image.width or bottom > frame.image.height:
             raise ValueError("Ball search rectangle extends past the original image")
-        crop = np.asarray(frame.image.crop(region))  # (height, width, 3), RGB
+        crop = np.asarray(frame.image.crop(window))  # (height, width, 3), RGB
         small = cv2.resize(crop, (w, h), interpolation=cv2.INTER_AREA)
         scores = _response(small, kernel)
         # Require a complete ball inside the crop, even if its surround is clipped.
@@ -56,6 +60,9 @@ def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
             clip, time, px, py = previous
             dt = frame.timestamp_s - time
             if clip == clip_id and 0 < dt <= config.COLOR_MEMORY_S:
+                # Map the previous source centre into this frame's resized window.
+                px = (px - left) * w / width - 0.5
+                py = (py - top) * h / height - 0.5
                 # A half-diameter allowance covers localisation noise and blur.
                 radius = 16 * (0.5 + config.COLOR_SPEED_DIAMETERS_S * dt)
                 dy, dx = np.ogrid[:h, :w]
@@ -66,10 +73,10 @@ def load_color_ball(region, diameter=config.BALL_DIAMETER_PX,
         if score < required:
             return []
 
-        previous = clip_id, frame.timestamp_s, u, v
         # Sample indices denote pixel centres. Cached xyxy boxes use pixel edges.
         cx = left + (u + 0.5) * width / w
         cy = top + (v + 0.5) * height / h
+        previous = clip_id, frame.timestamp_s, cx, cy
         radius = diameter / 2
         box = (cx - radius, cy - radius, cx + radius, cy + radius)
         return [Observation(clip_id, frame.frame_id, frame.timestamp_s, "basketball",

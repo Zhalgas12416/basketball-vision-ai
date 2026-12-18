@@ -16,6 +16,7 @@ class VideoFrame:
     frame_id: int             # Original zero-based decode index, even after sampling
     timestamp_s: float        # Seconds since the first frame's presentation timestamp
     image: Image.Image        # RGB, array shape (height, width, 3)
+    ball_roi: tuple[int, int, int, int] | None = None  # original pixel edges, exclusive right/bottom
 
 
 def iter_frames(

@@ -65,3 +65,13 @@ class BasketballTests(unittest.TestCase):
                                        "--out", "trial", "--ball-color-roi", *region,
                                        "--specialist-roi", *region])
         self.assertEqual(args.ball_color_roi, args.specialist_roi)
+
+    def test_moving_detector_keeps_network_and_translates_box(self):
+        with patch.object(model, "verify_model"), patch("cv2.dnn.readNetFromONNX") as load:
+            load.return_value.forward.return_value = self.raw
+            detect = model.load_specialist(self.roi, .35)
+            image = Image.new("RGB", (500, 300))
+            first, = detect("court", VideoFrame(0, 0.0, image, self.roi))
+            second, = detect("court", VideoFrame(1, .03, image, (120, 50, 440, 210)))
+            np.testing.assert_allclose(np.subtract(second.bbox_xyxy, first.bbox_xyxy), (100, 40, 100, 40))
+            load.assert_called_once()

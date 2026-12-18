@@ -72,7 +72,10 @@ def load_specialist(region, threshold, *, color_filter=None, counts=None):
     w, h = [max(1, round(s * ratio)) for s in (right - left, bottom - top)]
 
     def detect(clip_id, frame):
-        if right > frame.image.width or bottom > frame.image.height:
+        window = frame.ball_roi or region
+        if (window[2] - window[0], window[3] - window[1]) != (right - left, bottom - top):
+            raise ValueError("Specialist window size changed")
+        if min(window[:2]) < 0 or window[2] > frame.image.width or window[3] > frame.image.height:
             raise ValueError("Specialist crop extends outside the frame")
         if color_filter is not None:
             candidates = color_filter(clip_id, frame)
@@ -81,10 +84,10 @@ def load_specialist(region, threshold, *, color_filter=None, counts=None):
         if counts is not None:
             counts["calls"] += 1
         bgr = np.full((640, 640, 3), 114, dtype=np.uint8)
-        rgb = np.asarray(frame.image.crop(region))
+        rgb = np.asarray(frame.image.crop(window))
         bgr[:h, :w] = cv2.resize(rgb, (w, h))[:, :, ::-1]
         net.setInput(cv2.dnn.blobFromImage(bgr))  # (1, 3, 640, 640), float32 BGR
-        hit = decode(net.forward(), region, (w, h), threshold)
+        hit = decode(net.forward(), window, (w, h), threshold)
         if hit is None:
             return []
         if counts is not None:
