@@ -132,7 +132,7 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     $('photo').src = 'data:image/jpeg;base64,'+f.jpeg;
     text('sample','Preview sample '+(i+1)+' / '+frames.length);
     text('source','Frame '+f.id+'  ·  '+seconds(f.t)); text('count',f.players.length);
-    text('ball',f.ball ? 'Candidate' : 'No detection');
+    text('ball',f.ball ? (f.ball_source || 'Candidate') : 'No detection');
     if (f.control) {
       const c=f.control;
       text('control',[c.state.replaceAll('_',' '), c.controller || c.candidate,
@@ -168,6 +168,12 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
       for (const item of [label,x.toFixed(2),y.toFixed(2),inside?'Inside':plotted?'Outside':'Off map']) row.insertCell().textContent=item;
       row.cells[0].style.color=c;
       if (!inside) row.cells[3].style.color='#ffcf62';
+    }
+    for (const [l,t,r,b] of (f.hoops || [])) {
+      box.strokeStyle='#f5a5d1'; box.lineWidth=3;
+      box.strokeRect(k*l,k*t,k*(r-l),k*(b-t));
+      box.font='bold 22px system-ui'; box.fillStyle='#f5a5d1';
+      box.fillText('HOOP',k*l,Math.max(24,k*t-6));
     }
     if (f.ball) dot(box,k*f.ball[0],k*f.ball[1],'#ff8148',12);
     text('warning',outside ? 'Positions outside the calibrated area are extrapolated. Off-map points appear only in the table.' : '');

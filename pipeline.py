@@ -68,7 +68,7 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     stats = {"frames": 0, "frames_with_players": 0, "preview_frames": 0,
-             "ball_sources": Counter(), "player_observations": Counter(),
+             "ball_sources": Counter(), "player_observations": Counter(), "frames_with_hoop": 0,
              "settings": settings or {}, "ball_threshold": ball_threshold}
 
     def observations(append):
@@ -101,6 +101,8 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
                 if row.mask_rle and row.mask_rle["size"] != [frame.image.height, frame.image.width]:
                     raise ValueError(f"Mask size differs from the frame at {index}")
             ball = rows[-1]
+            hoops = [r.bbox_xyxy for r in rows if r.label == "hoop"]
+            stats["frames_with_hoop"] += bool(hoops)
             player_ids = [r.temp_track_id for r in rows if r.label == "player"]
             stats["frames"] += 1
             stats["frames_with_players"] += bool(player_ids)
@@ -114,7 +116,7 @@ def run_trial(tracked, model, output, *, detect_ball=None, settings=None,
                     center = np.asarray(ball.bbox_xyxy).reshape(2, 2).mean(axis=0).tolist()
                 if first:
                     save_overlay(output / "overlay.png", frame.image, model, players, center)
-                append(frame, players, center)
+                append(frame, players, center, hoops=hoops, ball_source=ball.source)
                 stats["preview_frames"] += 1
                 # Use source time, so timestamp gaps never speed up playback.
                 slot = int((time - ref["timestamp_s"]) * PREVIEW_HZ + 1e-7)

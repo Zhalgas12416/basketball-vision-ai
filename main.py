@@ -20,6 +20,9 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
+    commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
+    check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
+    check.add_argument("--checkpoint", type=Path, default=Path("weights/sam3.1_multiplex.pt"))
     evaluate = commands.add_parser("evaluate-ball", help="Check cached ball centres against a CSV")
     evaluate.add_argument("cache", type=Path)
     evaluate.add_argument("labels", type=Path)
@@ -39,13 +42,22 @@ def arguments():
     track.add_argument("--tracker", choices=("template", "flow", "yolox", "sam"), default="template")
     track.add_argument("--person-score", type=float, default=config.PERSON_MIN_SCORE)
     track.add_argument("--checkpoint", type=Path, help="Local SAM 3.1 multiplex checkpoint")
-    track.add_argument("--chunk-size", type=int, default=24)
+    track.add_argument("--chunk-size", type=int, default=8)
+    track.add_argument("--sam-targets", nargs="+", choices=("player", "basketball", "hoop"),
+                       help="Run these SAM concepts sequentially (default all three)")
+    track.add_argument("--sam-ball-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
+                       help="Restrict only the SAM basketball session to a source pixel crop")
+    track.add_argument("--ball-labels", type=Path,
+                       help="Evaluate accepted primary and final ball centres against this private CSV")
+    track.add_argument("--tolerance-px", type=float, default=config.BALL_DIAMETER_PX / 2)
     track.add_argument("seeds", nargs="?", type=Path, help="JSON object mapping player IDs to xyxy boxes")
     track.add_argument("--end", type=float, required=True, help="Exclusive end time in seconds")
     track.add_argument("--every", type=int, default=config.FRAME_STRIDE)
     track.add_argument("--min-score", type=float, default=config.TEMPLATE_MIN_SCORE)
     track.add_argument("--radius", type=int, default=config.SEARCH_RADIUS_PX)
     fallback = track.add_mutually_exclusive_group()
+    track.add_argument("--specialist-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
+                       help="Run basketball YOLOX-M on gaps, optionally after the color filter")
     fallback.add_argument("--ball-roi", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
                           help="Search this full-resolution rectangle with YOLOX on ball gaps")
     fallback.add_argument("--ball-model", type=Path, help="Local raw YOLOv8 ONNX export")
@@ -112,6 +124,10 @@ def execute(args, out):
         raise ValueError("Provide a seed file only for the template and flow trackers")
     if (args.tracker == "sam") != (args.checkpoint is not None):
         raise ValueError("--checkpoint is required only for SAM")
+    if args.tracker != "sam" and (args.sam_targets or args.sam_ball_roi):
+        raise ValueError("SAM options require --tracker sam")
+    if args.specialist_roi and (args.ball_model or args.ball_roi):
+        raise ValueError("Only --ball-color-roi can precede --specialist-roi")
     seeds = read_json(args.seeds) if seeded else None
     detector = None
     if args.ball_model is not None:
@@ -129,6 +145,12 @@ def execute(args, out):
     if args.ball_roi:
         from adapters.yolox import SHA256
         settings.update(ball_roi=args.ball_roi, ball_model="yolox", ball_model_sha256=SHA256)
+    if args.specialist_roi:
+        from adapters.basketball_yolox import load_specialist, SHA256
+        settings.update(specialist_roi=args.specialist_roi, specialist_sha256=SHA256,
+                        ball_model="basketball-yolox-m", specialist_counts={"calls": 0, "boxes": 0})
+        detector = load_specialist(args.specialist_roi, args.ball_threshold,
+                                   color_filter=detector, counts=settings["specialist_counts"])
     if args.ball_model:
         settings.update(ball_size=args.ball_size, ball_class=args.ball_class)
     if args.ball_color_roi:
@@ -147,9 +169,13 @@ def execute(args, out):
                                       ball_threshold=args.ball_threshold)
             stream = associate_players(proposals)
         elif args.tracker == "sam":
-            from adapters.sam3_local_adapter import track_sam
-            settings.update(checkpoint=args.checkpoint.name, chunk_size=args.chunk_size)
-            stream = track_sam(frames, clip, args.checkpoint, chunk_size=args.chunk_size)
+            from adapters.sam3_local_adapter import PROMPTS, track_sam
+            targets = args.sam_targets or list(PROMPTS)
+            settings.update(checkpoint=args.checkpoint.name, chunk_size=args.chunk_size,
+                            prompts={k: PROMPTS[k] for k in targets},
+                            sam_ball_roi=args.sam_ball_roi, gpu={})
+            stream = track_sam(frames, clip, args.checkpoint, chunk_size=args.chunk_size,
+                               targets=targets, ball_roi=args.sam_ball_roi, metrics=settings["gpu"])
         elif args.tracker == "flow":
             from adapters.flow_tracker import track_flow
             settings.update(seeds=seeds)
@@ -159,13 +185,27 @@ def execute(args, out):
             stream = track_players(frames, clip, seeds, min_score=args.min_score,
                                    search_radius=args.radius)
         with closing(stream):
-            return run_trial(stream, model, out, detect_ball=detector, settings=settings,
-                             ball_threshold=args.ball_threshold)
+            result = run_trial(stream, model, out, detect_ball=detector, settings=settings,
+                               ball_threshold=args.ball_threshold)
+    if args.ball_labels:
+        from adapters.ball_evaluation import compare_ball
+        with args.ball_labels.open(encoding="utf-8-sig", newline="") as labels:
+            result["ball_evaluation"] = compare_ball(out / "tracks.parquet", labels,
+                                                      args.tolerance_px)
+        save_json(out / "summary.json", result)
+    return result
 
 
 def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
+    if args.command == "sam-check":
+        from adapters.sam3_local_adapter import check_runtime
+        try:
+            print(json.dumps(check_runtime(args.checkpoint), indent=2))
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError) as exc:
+            parser.error(str(exc))
+        return
     if args.command == "evaluate-ball":
         from adapters.ball_evaluation import evaluate_ball
         from adapters.track_cache import read_tracks
@@ -176,8 +216,11 @@ def main(argv=None):
             parser.error(str(exc))
         print(json.dumps(result, indent=2, allow_nan=False))
         return
-    if args.command == "fetch-yolox":
-        from adapters.yolox import fetch_model, MODEL
+    if args.command in ("fetch-yolox", "fetch-basketball"):
+        if args.command == "fetch-basketball":
+            from adapters.basketball_yolox import fetch_model, MODEL
+        else:
+            from adapters.yolox import fetch_model, MODEL
         try:
             fetch_model()
         except (OSError, ValueError) as exc:

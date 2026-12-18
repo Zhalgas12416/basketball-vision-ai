@@ -88,6 +88,7 @@ def analyze(run, ball_run, excluded, out):
             raise ValueError("Preview and player boxes differ")
         seen.add(ball.frame_id)
         frame["ball"] = None
+        frame["ball_source"] = ball.source
         if ball.bbox_xyxy:
             l, t, r, b = ball.bbox_xyxy
             frame["ball"] = [(l + r)/2, (t + b)/2]

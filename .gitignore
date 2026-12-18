@@ -12,6 +12,7 @@
 
 # Python and editor files
 .venv/
+.venv-sam/
 __pycache__/
 *.py[cod]
 .pytest_cache/

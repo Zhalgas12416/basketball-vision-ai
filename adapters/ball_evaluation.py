@@ -1,8 +1,28 @@
 """Compare a track cache with sparse, manually labelled image coordinates."""
 
 import csv
+from io import StringIO
 from math import dist, isfinite
 from statistics import median
+
+
+def compare_ball(cache, labels, tolerance_px):
+    """Score the primary alone and the complete pipeline on identical labels."""
+    from .base_tracker import Observation
+    from .track_cache import read_tracks
+
+    def primary():
+        for row in read_tracks(cache):
+            # A fallback is invoked only when the primary failed the acceptance gate.
+            if row.source == "fallback":
+                yield Observation(row.clip_id, row.frame_id, row.timestamp_s,
+                                  "basketball", None, "missing")
+            else:
+                yield row
+
+    text = labels.read()
+    return {"primary": evaluate_ball(primary(), StringIO(text), tolerance_px),
+            "combined": evaluate_ball(read_tracks(cache), StringIO(text), tolerance_px)}
 
 
 def evaluate_ball(observations, labels, tolerance_px=16.0):

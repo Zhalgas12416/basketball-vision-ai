@@ -54,11 +54,11 @@ Each command starts at the landmark frame and stops before the specified end tim
 | template | First-frame boxes | Matches fixed patches. A failed match retires the ID. |
 | flow | First-frame boxes, at least 12 pixels per side | Tracks torso features and uses jersey colour to limit drift. Keep every frame. Feet can drift when scale changes. |
 | yolox | Local COCO weights | Associates person detections using predicted box overlap and motion. Officials and spectators may be included. Sports-ball predictions require review. |
-| sam | Local SAM 3.1 checkpoint and optional GPU dependencies | Person prompt with RLE masks. IDs restart per chunk. Tested with a simulated predictor only. |
+| sam | Local SAM 3.1 checkpoint and GPU dependencies | Runs person, basketball and basketball hoop prompts sequentially. IDs restart per chunk. |
 
 An optional `--ball-model weights/ball.onnx` runs a specialist on frames without an accepted ball. Use a raw YOLOv8 detection export with one output of shape `(1, 4+C, N)`, no built-in NMS, an RGB square input and strides 8, 16 and 32. Set `--ball-size` and `--ball-class` to match the export. The defaults are 640 and 0. Missing observations have null boxes. The ball stays in image space.
 
-For a fixed view you can also use `--ball-roi U1 V1 U2 V2` to run YOLOX on a smaller area when no ball was accepted. Pick a rectangle in original pixel coordinates. This preserves more small-object detail inside the crop. Anything beyond its edges is invisible to this pass. Choose one fallback per experiment. Use `--ball-threshold` to change the default 0.35 gate. A returned box is a candidate until inspected.
+For a fixed view you can also use `--ball-roi U1 V1 U2 V2` to run YOLOX-S on a smaller area when no ball was accepted. Pick a rectangle in original pixel coordinates. This preserves more small-object detail inside the crop. Anything beyond its edges is invisible to this pass. Use `--ball-threshold` to change the default 0.35 gate. A returned box is a candidate until inspected.
 
 ### Fixed-camera ball fallback and measurement
 
@@ -73,6 +73,14 @@ The filter rescales the crop to a 16-pixel ball. It scores each location by the 
 
 The detector leaves gaps when evidence is weak. Motion blur, hands, similar clothing, lighting changes and crop boundaries can all cause errors. A returned box uses the configured diameter. Never infer possession solely from these boxes.
 
+The [basketball-trained YOLOX-M export](https://huggingface.co/ortizeg/basketball-yolox-m-640) runs on CPU. The download command pins the revision and verifies its SHA-256. Use `--specialist-roi` alone to run it on primary gaps. Add `--ball-color-roi` to try the color filter first. The network runs only on remaining gaps. It accepts class 0 (ball), using objectness times class score. The separate ball-in-basket class is excluded. The highest qualifying box is mapped back from the padded 640 × 640 input to the original frame. Both fallbacks use the same Parquet source tag. The summary records specialist calls and boxes separately.
+
+```powershell
+$labels = "data/annotations/court_02_ball.csv"
+& $python main.py fetch-basketball
+& $python main.py track $video $marks $seeds --tracker flow --end 17 --ball-color-roi 1130 252 1770 892 --specialist-roi 1130 252 1770 892 --ball-labels $labels --tolerance-px 16 --out runs/color-specialist-01
+```
+
 To compare two runs, label the same original frame IDs in a private CSV. Record the centre in full-resolution pixels. Leave both coordinates empty only for confirmed absence. Omit ambiguous frames entirely. Example with invented data:
 
 ```csv
@@ -85,11 +93,36 @@ The evaluator checks one cached ball row per label, including explicit gaps. A h
 
 ### Optional SAM 3.1 experiment
 
-Install CUDA PyTorch and the [tested API revision of Meta SAM](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4) separately. Obtain the [access-controlled checkpoint](https://huggingface.co/facebook/sam3.1) through your own account. The local adapter requires BF16-capable CUDA and a local file. It offloads frames to CPU and processes bounded chunks. Peak memory on an 8 GB GPU remains unverified.
+Use a separate Python 3.12 environment for the [pinned Meta revision](https://github.com/facebookresearch/sam3/tree/a922b94a49a24e442a452361d1cc661bd969d2f4). These commands target Windows on a BF16-capable NVIDIA GPU. On systems with short path limits, use a short checkout path and a short temporary directory for pip.
 
 ```powershell
-& $python main.py track $video $marks --tracker sam --checkpoint weights/sam3.1_multiplex.pt --chunk-size 8 --end 8 --out runs/sam-01
+py -3.12 -m venv .venv-sam
+$sam = ".\.venv-sam\Scripts\python.exe"
+& $sam -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cu128
+& $sam -m pip install -r requirements-sam.txt
+& $sam -m pip check
 ```
+
+Obtain `sam3.1_multiplex.pt` through your approved [Hugging Face account](https://huggingface.co/facebook/sam3.1) and place it under `weights/`. The official filename triggers size and SHA-256 checks against revision `daa63191845a41281374e725f4c9e51c7a824460`. The runtime check tests CUDA operations and imports. Confirm that `checkpoint_present` is true before tracking.
+
+```powershell
+$env:HF_HUB_OFFLINE = "1"
+& $sam main.py sam-check
+$common = @("track", $video, $marks, "--tracker", "sam", "--checkpoint", "weights/sam3.1_multiplex.pt", "--chunk-size", "4")
+& $sam main.py @common --end 8 --every 12 --out runs/sam-three-01
+```
+
+The adapter shares one model across prompts. Each chunk starts new sessions, keeps input frames on CPU and processes one prompt at a time. Only the basketball session uses `--sam-ball-roi`. Its masks and boxes return to the original pixel coordinates before caching. The person prompt can include spectators and officials. Smaller chunks reduce temporal context and increase ID resets.
+
+For a paired comparison, use identical sampling and labels. The stride below matches the sparse development labels for this recording. It skips intervening motion, so these runs cannot evaluate continuous possession. Fetch the specialist weights first if using that option.
+
+```powershell
+$trial = @("--end", "17", "--every", "12", "--sam-targets", "basketball", "--ball-labels", $labels, "--tolerance-px", "16", "--specialist-roi", "1130", "252", "1770", "892")
+& $sam main.py @common @trial --out runs/sam-full-01
+& $sam main.py @common @trial --sam-ball-roi 1130 252 1770 892 --out runs/sam-crop-01
+```
+
+Compare `ball_evaluation.primary` for the two SAM runs and `ball_evaluation.combined` for the effect of filling gaps. In `summary.json`, `settings.gpu` records model load time, synchronized wall time per prompt (including preprocessing and mask encoding), and peak PyTorch allocated and reserved memory in MiB. These peaks include model loading and exclude memory held by other processes. A successful import or synthetic run cannot establish the memory required by a full game.
 
 ## Estimate team colours and player control
 

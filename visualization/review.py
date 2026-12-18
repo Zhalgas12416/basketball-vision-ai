@@ -36,7 +36,7 @@ def review_file(path, reference, tracker="template"):
         stream.write(before + _safe(info)[:-1] + ',"frames":[')
         first = True
 
-        def append(frame, players, ball):
+        def append(frame, players, ball, *, hoops=(), ball_source=None):
             nonlocal first
             # The overlay uses original pixel coordinates even on a resized preview.
             preview = frame.image.copy()
@@ -47,6 +47,7 @@ def review_file(path, reference, tracker="template"):
                 "id": frame.frame_id, "t": frame.timestamp_s,
                 "jpeg": base64.b64encode(buffer.getvalue()).decode("ascii"),
                 "players": players, "ball": ball,
+                "hoops": hoops, "ball_source": ball_source,
             }
             stream.write(("" if first else ",") + _safe(row))
             first = False

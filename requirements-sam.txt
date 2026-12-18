@@ -1,0 +1,16 @@
+# Install in an isolated Python 3.12 environment after the CUDA wheels.
+# The pinned Meta code requires NumPy 1.x and imports pkg_resources.
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+Pillow>=10.1
+pyarrow==20.0.0
+setuptools==78.1.0
+timm==1.0.22
+huggingface-hub>=0.32,<1
+einops
+scipy
+psutil
+pycocotools
+decord==0.6.0
+triton-windows==3.6.0.post26 ; sys_platform == 'win32'
+sam3 @ https://github.com/facebookresearch/sam3/archive/a922b94a49a24e442a452361d1cc661bd969d2f4.zip

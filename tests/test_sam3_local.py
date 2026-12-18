@@ -1,6 +1,9 @@
 """Protocol tests for the optional local model. No CUDA, weights or network needed."""
 
+import json
 import sys
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,6 +15,9 @@ from PIL import Image
 from adapters.base_tracker import decode_mask
 from adapters.sam3_local_adapter import track_sam
 from adapters.video import VideoFrame
+from adapters.track_cache import read_tracks
+from main import main
+from visualization.review import read_review
 
 
 def output():
@@ -29,6 +35,7 @@ class SamTests(unittest.TestCase):
         self.frames = [VideoFrame(i, t, Image.new("RGB", (8, 4)))
                        for i, t in [(416, 7.), (419, 7.05), (422, 7.11)]]
         self.torch = MagicMock()
+        self.torch.__version__ = "test"
         self.torch.backends.cuda.matmul.allow_tf32 = False
         builder = MagicMock()
         self.enterContext(patch.dict(sys.modules, {"torch": self.torch, "sam3": MagicMock(),
@@ -122,6 +129,13 @@ class SamTests(unittest.TestCase):
             next(track_sam(self.frames, "court", self.path.with_suffix(".missing")))
         self.build.assert_not_called()
 
+    def test_incomplete_official_download_fails_before_build(self):
+        path = self.path.with_name("sam3.1_multiplex.pt")
+        path.write_bytes(b"partial")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            next(track_sam(self.frames, "court", path))
+        self.build.assert_not_called()
+
     def test_empty_frames_remain_on_original_timeline(self):
         def empty(**kwargs):
             for index in range(kwargs["max_frame_num_to_track"]):
@@ -131,3 +145,94 @@ class SamTests(unittest.TestCase):
         self.assertEqual(list(track_sam(self.frames, "court", self.path)),
                          [(f, []) for f in self.frames])
         self.assert_clean()
+
+    def test_serial_prompts_crop_and_gpu_metrics(self):
+        sizes = []
+        original = self.model.init_state.side_effect
+
+        def setup(**kwargs):
+            self.assertTrue(all(state == {} for state in self.states))
+            sizes.append(kwargs["resource_path"][0].size)
+            return original(**kwargs)
+
+        def propagate(**kwargs):
+            images = kwargs["inference_state"]["frames"]
+            for n, image in enumerate(images):
+                result = output()
+                if image.size == (4, 3):
+                    result["out_binary_masks"] = np.ones((1, 3, 4), dtype=bool)
+                    result["out_boxes_xywh"] = np.array([[0, 0, 3/4, 2/3]])
+                yield n, result
+
+        self.model.init_state.side_effect = setup
+        self.model.propagate_in_video.side_effect = propagate
+        self.torch.cuda.max_memory_allocated.return_value = 50 * 2**20
+        self.torch.cuda.max_memory_reserved.return_value = 90 * 2**20
+        metrics = {}
+        result = list(track_sam(self.frames, "court", self.path, chunk_size=2,
+                                targets=("player", "basketball", "hoop"),
+                                ball_roi=(3, 1, 7, 4), metrics=metrics))
+        self.assert_clean()
+        self.build.assert_called_once()
+        self.assertEqual(sizes, [(8, 4), (4, 3), (8, 4)] * 2)
+        prompts = [call.kwargs["text_str"] for call in self.model.add_prompt.call_args_list]
+        self.assertEqual(prompts, ["person", "basketball", "basketball hoop"] * 2)
+        self.assertEqual(metrics["peak_allocated_mib"], 50)
+        self.assertEqual(metrics["peak_reserved_mib"], 90)
+        self.assertEqual((metrics["chunks"], metrics["frames"]), (2, 3))
+        for frame, rows in result:
+            self.assertEqual([r.label for r in rows], ["player", "basketball", "hoop"])
+            self.assertEqual(len(set(r.temp_track_id for r in rows)), 3)
+            self.assertEqual(rows[1].bbox_xyxy, (3, 1, 7, 4))
+            expected = np.zeros((4, 8), dtype=bool)
+            expected[1:4, 3:7] = True
+            np.testing.assert_array_equal(decode_mask(rows[1].mask_rle), expected)
+            self.assertTrue(all(r.timestamp_s == frame.timestamp_s for r in rows))
+
+    def test_bad_targets_and_crops(self):
+        for targets, crop in [((), None), (("rim",), None), (("hoop", "hoop"), None),
+                              (("player",), (0, 0, 4, 3)), (("basketball",), (3, 0, 2, 3)),
+                              (("basketball",), (0, 0, 9, 4))]:
+            with self.subTest(targets=targets, crop=crop), self.assertRaises(ValueError):
+                list(track_sam(self.frames, "court", self.path, targets=targets, ball_roi=crop))
+
+    def test_cli_preserves_primary_gaps_for_fair_fallback_scoring(self):
+        folder = self.path.parent
+        marks = folder / "marks.json"
+        marks.write_text(json.dumps({
+            "clip_id": "court", "frame_id": 416, "timestamp_s": 7.0, "image_size": [8, 4],
+            "court_size": [7, 3], "units": "m",
+            "landmarks": [{"name": str(i), "xy": [x, y], "uv": [x, 3-y]}
+                          for i, (x, y) in enumerate([(0, 0), (7, 0), (7, 3), (0, 3)])]
+        }))
+        labels = folder / "labels.csv"
+        labels.write_text("clip_id,frame_id,u,v\ncourt,416,4,2\ncourt,419,4,2\n")
+        out = folder / "test"
+        self.torch.cuda.get_device_name.return_value = "mock"
+        self.torch.cuda.max_memory_allocated.return_value = 1
+        self.torch.cuda.max_memory_reserved.return_value = 2
+
+        def propagate(**kwargs):
+            for i in range(kwargs["max_frame_num_to_track"]):
+                if i == 1 and self.model.add_prompt.call_args.kwargs["text_str"] == "basketball":
+                    yield i, {key: np.array([]) for key in output()}
+                else:
+                    yield i, output()
+
+        self.model.propagate_in_video.side_effect = propagate
+        from adapters.base_tracker import Observation
+        with (patch("main.iter_frames", return_value=(f for f in self.frames)),
+              patch("adapters.onnx_ball.load_ball_detector") as load, redirect_stdout(StringIO())):
+            load.return_value.return_value = [Observation("court", 419, 7.05, "basketball",
+                                                         (2, 1, 6, 4), "fallback", 0.9)]
+            main(["track", "video", str(marks), "--tracker", "sam", "--end", "8",
+                  "--checkpoint", str(self.path), "--ball-labels", str(labels),
+                  "--ball-model", "ball.onnx", "--out", str(out)])
+        load.return_value.assert_called_once_with("court", self.frames[1])
+        stats = json.loads((out / "summary.json").read_text())
+        self.assertEqual(stats["ball_evaluation"]["primary"]["hits"], 1)
+        self.assertEqual(stats["ball_evaluation"]["combined"]["hits"], 2)
+        self.assertEqual(stats["frames_with_hoop"], 3)
+        self.assertEqual(stats["settings"]["gpu"]["frames"], 3)
+        self.assertEqual(len(list(read_tracks(out / "tracks.parquet"))), 9)
+        self.assertEqual(read_review(out / "review.html")["frames"][0]["hoops"], [[2, 1, 6, 4]])
