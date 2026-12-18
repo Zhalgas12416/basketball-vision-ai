@@ -1,7 +1,7 @@
 """Local basketball video trial. Run python main.py --help from the checkout."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,6 +41,8 @@ def arguments():
     track.add_argument("landmarks", type=Path)
     track.add_argument("--tracker", choices=("template", "flow", "yolox", "sam"), default="template")
     track.add_argument("--person-score", type=float, default=config.PERSON_MIN_SCORE)
+    track.add_argument("--player-gap", type=float, default=config.PLAYER_MAX_GAP_S,
+                       help="Maximum seconds since a strong player detection for YOLOX or SAM")
     track.add_argument("--checkpoint", type=Path, help="Local SAM 3.1 multiplex checkpoint")
     track.add_argument("--chunk-size", type=int, default=8)
     track.add_argument("--sam-targets", nargs="+", choices=("player", "basketball", "hoop"),
@@ -77,7 +79,10 @@ def arguments():
     analyze.add_argument("run", type=Path, help="Run folder containing player tracks and preview")
     analyze.add_argument("--ball-run", type=Path, help="Take the ball from a synchronized run")
     analyze.add_argument("--exclude-tracks", nargs="+", default=[], help="Officials or mixed IDs")
-    for command in (ref, fit, demo, track, replay, analyze):
+    retrack = commands.add_parser("retrack", help="Reassign player IDs from cached YOLOX or SAM detections")
+    retrack.add_argument("run", type=Path)
+    retrack.add_argument("--player-gap", type=float, default=config.PLAYER_MAX_GAP_S)
+    for command in (ref, fit, demo, track, replay, analyze, retrack):
         command.add_argument("--out", type=Path, required=True, help="New output folder")
     return parser
 
@@ -87,6 +92,10 @@ def read_json(path):
 
 
 def execute(args, out):
+    if args.command == "retrack":
+        from pipeline import retrack_players
+        return retrack_players(args.run, out, args.player_gap)
+
     if args.command == "analyze":
         from analysis_run import analyze
         return analyze(args.run, args.ball_run, set(args.exclude_tracks), out)
@@ -179,14 +188,14 @@ def execute(args, out):
                         red_excess=config.COLOR_RED_EXCESS, red_fade=config.COLOR_RED_FADE,
                         green_fade=config.COLOR_GREEN_FADE)
     clip = spec["clip_id"]
-    with closing(iter_frames(args.video, spec["timestamp_s"], args.end, every=args.every)) as frames:
+    with ExitStack() as stack:
+        frames = stack.enter_context(closing(iter_frames(args.video, spec["timestamp_s"], args.end,
+                                                         every=args.every)))
         if args.tracker == "yolox":
-            from adapters.association import associate_players
             from adapters.yolox import detect_frames, SHA256
-            settings.update(person_score=args.person_score, model_sha256=SHA256)
-            proposals = detect_frames(frames, clip, person_threshold=args.person_score,
-                                      ball_threshold=args.ball_threshold)
-            stream = associate_players(proposals)
+            low = min(args.person_score, config.PERSON_LOW_SCORE)
+            settings.update(person_score=args.person_score, person_low_score=low, model_sha256=SHA256)
+            stream = detect_frames(frames, clip, person_threshold=low, ball_threshold=args.ball_threshold)
         elif args.tracker == "sam":
             from adapters.sam3_local_adapter import PROMPTS, track_sam
             targets = args.sam_targets or list(PROMPTS)
@@ -204,9 +213,14 @@ def execute(args, out):
             settings.update(seeds=seeds, min_score=args.min_score, radius=args.radius)
             stream = track_players(frames, clip, seeds, min_score=args.min_score,
                                    search_radius=args.radius)
-        with closing(stream):
-            result = run_trial(stream, model, out, detect_ball=detector, settings=settings,
-                               ball_threshold=args.ball_threshold, dynamic_crop=dynamic_crop)
+        stack.enter_context(closing(stream))
+        if args.tracker in ("yolox", "sam"):
+            from adapters.association import associate_players
+            settings["association"] = {"max_gap_s": args.player_gap}
+            stream = associate_players(stream, max_gap_s=args.player_gap, person_score=args.person_score,
+                                       link_sam=args.tracker == "sam", metrics=settings["association"])
+        result = run_trial(stream, model, out, detect_ball=detector, settings=settings,
+                           ball_threshold=args.ball_threshold, dynamic_crop=dynamic_crop)
     if args.ball_labels:
         from adapters.ball_evaluation import compare_ball
         with args.ball_labels.open(encoding="utf-8-sig", newline="") as labels:

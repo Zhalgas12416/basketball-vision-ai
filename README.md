@@ -53,8 +53,22 @@ Each command starts at the landmark frame and stops before the specified end tim
 |---|---|---|
 | template | First-frame boxes | Matches fixed patches. A failed match retires the ID. |
 | flow | First-frame boxes, at least 12 pixels per side | Tracks torso features and uses jersey colour to limit drift. Keep every frame. Feet can drift when scale changes. |
-| yolox | Local COCO weights | Associates person detections using predicted box overlap and motion. Officials and spectators may be included. Sports-ball predictions require review. |
-| sam | Local SAM 3.1 checkpoint and GPU dependencies | Runs person, basketball and basketball hoop prompts sequentially. IDs restart per chunk. |
+| yolox | Local COCO weights | Associates person detections in two confidence passes. Officials and spectators may be included. Sports-ball predictions require review. |
+| sam | Local SAM 3.1 checkpoint and GPU dependencies | Runs person, basketball and basketball hoop prompts sequentially. Player association links temporary IDs across chunks. |
+
+### Review player continuity
+
+The tracking CLI assigns temporary D IDs. For each active track, it moves a filtered box by velocity times elapsed presentation time. It gates pairs by travel, size and prediction error. The rectangular Hungarian algorithm then minimizes the sum of matching costs across the frame. A track can also pay a fixed cost to remain unmatched. The ordinary cost is `1 - IoU + centre_error / height + 0.5 * abs(log(height_ratio)) + 0.5 * elapsed_seconds`. A plausible match with the same chunk-local SAM ID gets zero cost. Filtered states are for association only. Output boxes and masks stay at the measured coordinates.
+
+YOLOX uses `--person-score` (default 0.5) to start tracks. Detections down to 0.2 can continue unmatched tracks with at least 0.25 predicted IoU within 0.2 s. Weak detections cannot renew a track indefinitely. Both trackers expire IDs after `--player-gap` seconds since a strong detection (default 0.4). Missing players produce no synthetic observations. This short-term association can still swap IDs when players overlap, especially in similar uniforms.
+
+Reassign IDs from an existing YOLOX or SAM run without loading weights or decoding footage.
+
+```powershell
+& $python main.py retrack runs/automatic-01 --player-gap 0.4 --out runs/retrack-01
+```
+
+The replay holds stored detections fixed, including weak boxes already accepted. It cannot recover discarded candidates or reconstruct SAM's original chunk IDs after reassignment. Recheck any ID-based exclusions after changing tracks. In `review.html`, choose an ID under **Focus** to jump to its first preview and inspect its one-second foot trail. A gap in preview samples breaks the trail. Track counts alone cannot establish identity accuracy.
 
 An optional `--ball-model weights/ball.onnx` runs a specialist on frames without an accepted ball. Use a raw YOLOv8 detection export with one output of shape `(1, 4+C, N)`, no built-in NMS, an RGB square input and strides 8, 16 and 32. Set `--ball-size` and `--ball-class` to match the export. The defaults are 640 and 0. Missing observations have null boxes. The ball stays in image space.
 
@@ -153,7 +167,7 @@ $common = @("track", $video, $marks, "--tracker", "sam", "--checkpoint", "weight
 & $sam main.py @common --end 8 --every 12 --out runs/sam-three-01
 ```
 
-The adapter shares one model across prompts. Each chunk starts new sessions, keeps input frames on CPU and processes one prompt at a time. Only the basketball session uses `--sam-ball-roi`. Its masks and boxes return to the original pixel coordinates before caching. The person prompt can include spectators and officials. Smaller chunks reduce temporal context and increase ID resets.
+The adapter shares one model across prompts. Each chunk starts new sessions, keeps input frames on CPU and processes one prompt at a time. Only the basketball session uses `--sam-ball-roi`. Its masks and boxes return to the original pixel coordinates before caching. The person prompt can include spectators and officials. Smaller chunks reduce temporal context and reset native IDs more frequently. The tracking CLI associates players after the adapter yields each frame.
 
 For a paired comparison, use identical sampling and labels. The stride below matches the sparse development labels for this recording. It skips intervening motion, so these runs cannot evaluate continuous possession. Fetch the specialist weights first if using that option.
 

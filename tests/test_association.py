@@ -1,7 +1,9 @@
 import unittest
 from dataclasses import replace
 
-from adapters.association import associate_players
+import numpy as np
+
+from adapters.association import _assign, associate_players
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
 
@@ -19,6 +21,45 @@ def ids(*frames, **options):
 
 
 class AssociationTests(unittest.TestCase):
+    def test_global_choice_beats_greedy_and_allows_a_miss(self):
+        # Greedy takes (0,0) and strands the second track. The two cross-pairs cost .5.
+        cost = np.array([[.1, .3], [.2, np.inf], [np.inf, np.inf]])
+        self.assertEqual(_assign(cost, 1.5), {0: 1, 1: 0})
+        self.assertEqual(_assign(np.array([[2., 1.5]]), 1.5), {})
+        self.assertEqual(_assign(np.empty((0, 4)), 1.5), {})
+
+    def test_weak_boxes_can_continue_but_never_start_or_retain_a_track_forever(self):
+        def weak(i, t):
+            frame, rows = sample(i, t, 12, 80)
+            return frame, [replace(r, confidence=.3) for r in rows]
+
+        stats = {}
+        result = ids(weak(0, 0), sample(1, .1, 12), weak(2, .2), weak(3, .35),
+                     weak(4, .51), sample(5, .55, 12), person_score=.5, metrics=stats)
+        self.assertEqual(result, [[], ["D1"], ["D1"], ["D1"], [], ["D2"]])
+        self.assertEqual(stats, {"new_tracks": 2, "weak_matches": 2, "weak_discarded": 6})
+
+    def test_strong_wins_over_better_overlapping_weak_and_nonplayers_survive(self):
+        frame, rows = sample(1, .1, 10, 14)
+        rows[0] = replace(rows[0], confidence=.35)
+        rows.append(replace(rows[0], label="basketball"))
+        output = list(associate_players([sample(0, 0, 10), (frame, rows)], person_score=.5))
+        self.assertEqual(output[-1][1], [replace(rows[1], temp_track_id="D1"), rows[2]])
+
+    def test_chunk_boundary_preserves_sam_motion_and_masks(self):
+        def sam(i, t, tokens):
+            f, rows = sample(i, t, 10, 14)
+            return f, [replace(r, source="sam", temp_track_id=s,
+                               mask_rle={"size": [2, 2], "order": "F", "counts": [0, 4]})
+                       for r,s in zip(rows, tokens)]
+
+        track = list(associate_players([sam(0, 0, ("sam-0-1", "sam-0-2")),
+                                        sam(1, .1, ("sam-0-2", "sam-0-1")),
+                                        sam(2, .2, ("sam-2-9", "sam-2-7"))], link_sam=True))
+        self.assertEqual([[r.temp_track_id for r in group] for _, group in track],
+                         [["D1", "D2"], ["D2", "D1"], ["D2", "D1"]])
+        self.assertTrue(all(r.mask_rle["counts"] == [0, 4] for _, group in track for r in group))
+
     def test_reordered_detections_and_existing_rows(self):
         frame, rows = sample(0, 0, 70, 10, 40)
         rows[-1] = replace(rows[-1], temp_track_id="D1")

@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import ExitStack
 import csv
+from dataclasses import replace
 from itertools import groupby
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from adapters.ball_detector import merge_ball
 from adapters.track_cache import read_tracks, write_tracks
 from configs.config import BALL_MIN_CONFIDENCE, PREVIEW_HZ
 from geometry.court_homography import foot_points, project_points
-from visualization.review import review_file, save_overlay
+from visualization.review import read_review, review_file, save_overlay, save_review
 
 
 def save_json(path, data):
@@ -60,6 +61,73 @@ def export_positions(cache, model, csv_path):
                               p["source"], p["score"], *p["foot"], x, y, ref["units"], inside])
                 count += 1
     return count
+
+
+def retrack_players(run, output, max_gap_s):
+    """Replay stored person boxes without changing the detector or loading footage."""
+    from adapters.association import associate_players
+    from adapters.video import VideoFrame
+
+    model = json.loads((run / "calibration.json").read_text(encoding="utf-8"))
+    ref = model["reference"]
+    review = read_review(run / "review.html")
+    original = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    tracker = original["settings"]["tracker"]
+    if tracker not in ("yolox", "sam"):
+        raise ValueError("Expected a YOLOX or SAM tracking run")
+    if review["clip_id"] != ref["clip_id"] or review["image_size"] != ref["image_size"]:
+        raise ValueError("Preview does not match calibration")
+    previews = {f["id"]: f for f in review["frames"]}
+    association = {"max_gap_s": max_gap_s}
+    stats = {"frames": 0, "frames_with_players": 0, "player_observations": Counter(),
+             "original_ids": len(original["player_observations"]),
+             "settings": {"tracker": tracker, "replayed_from": run.name, "association": association}}
+
+    def proposals():
+        previous = -1
+        for index, group in groupby(read_tracks(run / "tracks.parquet"), lambda r: r.frame_id):
+            rows = list(group)
+            time = rows[0].timestamp_s
+            if (index <= previous or any(r.clip_id != ref["clip_id"] for r in rows)
+                    or sum(r.label == "basketball" for r in rows) != 1):
+                raise ValueError("Expected ordered frames from one clip with a ball row per frame")
+            previous = index
+            for i, r in enumerate(rows):
+                if r.label != "player":
+                    continue
+                if r.source != tracker:
+                    raise ValueError("Inconsistent player detector in cache")
+                # Old SAM caches have chunk-local IDs. Discard previously assigned D IDs.
+                if tracker != "sam" or not (r.temp_track_id or "").startswith("sam-"):
+                    rows[i] = replace(r, temp_track_id=None)
+            yield VideoFrame(index, time, None), rows
+
+    def revised():
+        for frame, rows in associate_players(proposals(), max_gap_s=max_gap_s,
+                                              link_sam=tracker == "sam", metrics=association):
+            people = [r for r in rows if r.label == "player"]
+            stats["frames"] += 1
+            stats["frames_with_players"] += bool(people)
+            stats["player_observations"].update(r.temp_track_id for r in people)
+            preview = previews.pop(frame.frame_id, None)
+            if preview is not None:
+                if (abs(preview["t"]-frame.timestamp_s) > 1e-6 or
+                        [tuple(p["box"]) for p in preview["players"]] != [r.bbox_xyxy for r in people]):
+                    raise ValueError("Preview and cached player measurements differ")
+                preview["players"] = player_positions(people, model)
+            yield from rows
+        if previews or stats["frames"] != original["frames"]:
+            raise ValueError("Incomplete tracking cache or preview timeline")
+
+    cache = output / "tracks.parquet"
+    stats["rows"] = write_tracks(cache, revised())
+    stats["positions"] = export_positions(cache, model, output / "positions.csv")
+    stats["preview_frames"] = len(review["frames"])
+    review["tracker"] = f"{tracker} / reassigned player IDs"
+    save_review(output / "review.html", review)
+    save_json(output / "calibration.json", model)
+    save_json(output / "summary.json", stats)
+    return stats
 
 
 def run_trial(tracked, model, output, *, detect_ball=None, settings=None,

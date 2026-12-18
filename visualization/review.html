@@ -31,6 +31,8 @@
   button:disabled { opacity:.4; cursor:default }
   #play { color:var(--bg); background:var(--teal); border-color:transparent; min-width:80px }
   input { accent-color:var(--teal); cursor:pointer; vertical-align:middle }
+  select { background:#173849; color:inherit; border:1px solid #56808c; border-radius:6px;
+    font:inherit; padding:5px; max-width:165px }
   #seek { width:100%; margin:0 0 13px; display:block }
   .bottom { border-top:1px solid var(--line) }
   #map { margin:10px auto; max-width:410px }
@@ -54,7 +56,9 @@
 </header>
 <main>
   <section>
-    <div class="row pad"><h2 id="source">Preview</h2><label><input id="show" type="checkbox" checked> Show tracks</label></div>
+    <div class="row pad"><h2 id="source">Preview</h2>
+      <label>Focus <select id="focus"><option value="">All tracks</option></select></label>
+      <label><input id="show" type="checkbox" checked> Show tracks</label></div>
     <div class="stage"><img id="photo" alt="Basketball preview"><canvas id="boxes"></canvas></div>
     <div class="pad">
       <input id="seek" type="range" aria-label="Elapsed seconds" min="0" value="0" step="any">
@@ -115,7 +119,7 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
   text('duration',' / '+seconds(duration));
   const method = {template:"Manually seeded templates", flow:"Manually seeded optical flow",
     yolox:"YOLOX person detections can include officials and spectators",
-    sam:"SAM person masks with separate IDs for each chunk", demo:"Synthetic test with known ball boxes"};
+    sam:"SAM person masks with motion association across chunks", demo:"Synthetic test with known ball boxes"};
   text('note',(method[tracker] || tracker) + '. IDs are temporary. Use arrow keys to step or Space to play and pause.');
   seek.max = duration; seek.disabled = $('play').disabled = duration <= 0;
   const box = $('boxes').getContext('2d'), map = $('map').getContext('2d');
@@ -125,8 +129,19 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=c; ctx.fill();
     ctx.strokeStyle='#071a23'; ctx.lineWidth=3; ctx.stroke();
   }
-  function show(i) {
-    if (i === index) return;
+  const focus = $('focus'), starts = new Map();
+  frames.forEach((frame,i) => {
+    for (const {id} of frame.players) {
+      if (!id || starts.has(id)) continue;
+      starts.set(id,i);
+      tracks.set(id,colors[tracks.size % colors.length]);
+    }
+  });
+  for (const id of [...starts.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}))) {
+    focus.add(new Option(id,id));
+  }
+  function show(i, refresh=false) {
+    if (i === index && !refresh) return;
     index = i;
     const f = frames[i];
     $('photo').src = 'data:image/jpeg;base64,'+f.jpeg;
@@ -145,7 +160,22 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     map.fillStyle='#215458'; map.fillRect(X(x1),Y(y2),(x2-x1)*scale,(y2-y1)*scale);
     map.strokeStyle='#49dfd3'; map.strokeRect(X(x1),Y(y2),(x2-x1)*scale,(y2-y1)*scale);
     let outside = 0;
+    if (focus.value) {
+      const id = focus.value;
+      const present = f.players.some(p=>p.id===id);
+      text('count',f.players.length+' · '+id+(present?' visible':' missing'));
+      // Trace only contiguous observed feet. Stop at the first missing sample.
+      box.save(); box.beginPath(); box.lineWidth=5; box.strokeStyle=tracks.get(id);
+      for (let j=i; j>=0 && f.t-frames[j].t<=1; j--) {
+        const p=frames[j].players.find(p=>p.id===id);
+        if (!p || (j<i && frames[j+1].t-frames[j].t>0.2)) break;
+        const [l,,r,b]=p.box;
+        box.lineTo(k*(l+r)/2,k*b);
+      }
+      box.stroke(); box.restore();
+    }
     for (const {id,box:[u,v,r,b],xy:[x,y]} of f.players) {
+      if (focus.value && id!==focus.value) continue;
       if (!tracks.has(id)) tracks.set(id,colors[tracks.size % colors.length]);
       const kit=teams?.[id], label=teams ? (kit?.excluded?'×':kit?.team || '?')+' '+id : id;
       const c=teams ? ({A:colors[0],B:colors[1]}[kit?.team] || '#a5bdca') : tracks.get(id);
@@ -203,10 +233,14 @@ function review({clip_id, tracker, units, court_size:[L,W], region, image_size:[
     text('play','Ⅱ Pause'); timer=requestAnimationFrame(tick);
   };
   $('prev').onclick=()=>step(index-1); $('next').onclick=()=>step(index+1);
+  focus.onchange=()=>{
+    const i=focus.value ? starts.get(focus.value) : index;
+    show(i,true); step(i); focus.blur();
+  };
   $('show').onchange=()=>{ $('boxes').style.visibility=$('show').checked?'visible':'hidden'; };
   seek.oninput=()=>{ const t=seek.valueAsNumber; let i=0; while (i<last && frames[i+1].t-first<=t) i++; step(i); };
   document.onkeydown=e=>{
-    if (e.altKey || e.ctrlKey || e.metaKey || e.target.type==='checkbox') return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.target.type==='checkbox' || e.target===focus) return;
     if (e.key==='ArrowRight' || e.key==='ArrowLeft') step(index+(e.key==='ArrowRight'?1:-1));
     else if (e.code==='Space') $('play').click(); else return;
     e.preventDefault();
