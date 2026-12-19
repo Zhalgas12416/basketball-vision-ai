@@ -92,6 +92,8 @@ def arguments():
     reader.add_argument("--smolvlm", type=Path, help="Local SmolVLM2 directory for 4-bit CUDA OCR")
     identify.add_argument("--fallback-smolvlm", type=Path,
                           help="With --templates, ask a local VLM only about template misses")
+    identify.add_argument("--routing", choices=("off", "fixed", "adaptive", "top3"), default="off",
+                          help="Opt-in hybrid routing. Uses the quality gate on template misses")
     identify.add_argument("--quality-filter", action="store_true",
                           help="Reject low-detail torsos before OCR and save local audit sheets")
     identify.add_argument("--single-tile", action="store_true",
@@ -113,7 +115,8 @@ def execute(args, out):
         from identify_run import identify
         return identify(args.run, out, templates=args.templates, smolvlm=args.smolvlm,
                         native=args.native, region=args.region, single_tile=args.single_tile,
-                        quality_filter=args.quality_filter, fallback_smolvlm=args.fallback_smolvlm)
+                        quality_filter=args.quality_filter, fallback_smolvlm=args.fallback_smolvlm,
+                        routing=args.routing)
 
     if args.command == "retrack":
         from pipeline import retrack_players

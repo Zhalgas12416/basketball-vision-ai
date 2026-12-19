@@ -17,6 +17,7 @@ from analysis_run import frame_groups
 from configs import config
 from identification.jersey_ocr import load_smolvlm, load_templates, match_template, torso
 from identification.jersey_quality import assess
+from identification.jersey_router import Policy, interruptions, route
 from identification.teams import clean_torsos, cluster_teams
 from identification.track_stitcher import segment, split_track, stitch
 from pipeline import export_positions, save_json
@@ -44,10 +45,12 @@ def check_still(image, preview, region, size):
 
 
 def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None,
-             single_tile=False, quality_filter=False, fallback_smolvlm=None):
+             single_tile=False, quality_filter=False, fallback_smolvlm=None, routing="off"):
     if (templates is None) == (smolvlm is None):
         raise ValueError("Choose one jersey reader")
     hybrid = fallback_smolvlm is not None
+    if routing != "off" and (not hybrid or native is None):
+        raise ValueError("Routing requires native crops, templates and a fallback model")
     if hybrid:
         if templates is None:
             raise ValueError("--fallback-smolvlm requires --templates")
@@ -115,6 +118,7 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
     batch = []
     images = 0
     tiles, page, decisions = [], 0, Counter()
+    candidates = {}
 
     def flush():
         if batch:
@@ -155,6 +159,9 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                 continue
             patch, height = crop
             last[i] = row.timestamp_s
+            if routing != "off":
+                candidates[key] = patch, height, examples[team]
+                continue
             if hybrid:
                 answer, scores[key] = match_template(patch, height, examples[team])
                 if answer is not None:
@@ -183,8 +190,33 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
         save_sheet(out, tiles, page)
     if not images:
         raise ValueError("No matching non-template images on the preview timeline")
-    segments = [s for i, part in enumerate(parts) if (s := segment(part, teams[i], reads[i]))]
-    mapping, conflicts = stitch(segments, reserved)
+    if routing == "off":
+        segments = [s for i, part in enumerate(parts) if (s := segment(part, teams[i], reads[i]))]
+        mapping, conflicts = stitch(segments, reserved)
+        confirmed_count = len(segments)-conflicts
+    else:
+        groups = dict(enumerate(parts))
+        policy = (Policy(top=config.JERSEY_TOP_K) if routing == "top3"
+                  else Policy(temporal=routing))
+        log, mapping, conflicts = route(groups, teams, candidates, policy, reader=reader,
+                                        occlusions=interruptions(groups, candidates),
+                                        reserved=reserved)
+        confirmed_count = len({lookup[k] for k in mapping})
+        diagnostics["inputs"] = sum(e["batch"] is not None for e in log.values())
+        with (out / "routing.jsonl").open("w", encoding="utf-8") as audit:
+            for key, event in log.items():
+                scores[key] = event["correlation"]
+                if event["answer"] is not None:
+                    reads[event["segment"]][key[0]] = event["answer"]
+                decisions[event["action"]] += 1
+                audit.write(json.dumps(dict(frame_id=key[0], temp_track_id=key[1], **event))+"\n")
+                if quality_filter and event["action"] != "template":
+                    tiles.append(tile(candidates[key][0], key, *assess(candidates[key][0])))
+                    if len(tiles) == 25:
+                        save_sheet(out, tiles, page)
+                        page += 1
+        if tiles:
+            save_sheet(out, tiles, page)
     counts = Counter(mapping.values())
     for frame in previews.values():
         for p in frame["players"]:
@@ -220,14 +252,16 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
     result = dict(clip_id=ref["clip_id"], frames=len(times), rows=total, positions=positions,
                   reader="templates" if templates else "smolvlm", region=region, images=images,
                   excluded_seed_frames=sorted(seeds), sampled=len(scores),
-                  number_reads=sum(map(len, reads.values())), confirmed_segments=len(segments)-conflicts,
-                  conflicts=conflicts, links=len(segments)-conflicts-len(counts),
+                  number_reads=sum(map(len, reads.values())), confirmed_segments=confirmed_count,
+                  conflicts=conflicts, links=confirmed_count-len(counts),
                   identified_observations=counts,
                   settings={k: v for k, v in vars(config).items()
                             if k.startswith(("JERSEY_", "SEGMENT_", "STITCH_"))})
     if hybrid:
         result["reader"] = "hybrid"
-    if quality_filter:
+    if routing != "off":
+        result["routing"] = dict(mode=routing, actions=dict(decisions))
+    elif quality_filter:
         result["quality_filter"] = dict(decisions)
     if smolvlm is not None:
         result["smolvlm"] = dict(single_tile=single_tile, **diagnostics)

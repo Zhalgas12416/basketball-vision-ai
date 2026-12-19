@@ -16,7 +16,7 @@ from identification.track_stitcher import segment, stitch
 SHORT = "What number is printed on the middle player's shirt? Digits only. If unclear output ?."
 
 
-def prepare(args):
+def prepare(args, *, start=None, stop=None):
     summary = json.loads((args.reference / "summary.json").read_text())
     ref = json.loads((args.run / "calibration.json").read_text())["reference"]
     examples = load_templates(args.templates)
@@ -34,6 +34,8 @@ def prepare(args):
         for row in csv.DictReader(stream):
             fid, tid, part = int(row["frame_id"]), row["temp_track_id"], row["segment"]
             key = fid, tid
+            if (start is not None and fid < start) or (stop is not None and fid >= stop):
+                continue
             track = tracks[key]
             if float(row["timestamp_s"]) != track.timestamp_s:
                 raise ValueError("Track timestamp mismatch")
@@ -53,7 +55,7 @@ def prepare(args):
             patch, height = torso(image, region, track, ref["image_size"])
             crops[key] = patch, height, examples[row["team"]]
             original[key] = row["number_read"] or None
-    if not crops or len(crops) != summary["sampled"]:
+    if not crops or (start is None and stop is None and len(crops) != summary["sampled"]):
         raise ValueError("Incomplete paired sample")
     return parts, teams, crops, original
 

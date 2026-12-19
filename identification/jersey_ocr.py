@@ -71,7 +71,7 @@ def load_templates(folder):
     return templates
 
 
-def match_template(patch, height, examples):
+def template_evidence(patch, height, examples):
     """Max normalized correlation per number, across position, size and pose."""
     gray = np.asarray(patch.convert("L"))  # (H, W)
     scores = defaultdict(float)
@@ -88,11 +88,16 @@ def match_template(patch, height, examples):
                 response = cv2.matchTemplate(gray, ref, cv2.TM_CCOEFF_NORMED)  # (H-h+1, W-w+1)
                 scores[digits] = max(scores[digits], float(response.max()))
     if not scores:
-        return None, None
+        return None, None, None
     best = max(scores, key=scores.get)
     runner = max((v for k, v in scores.items() if k != best), default=0.)
     score = scores[best]
-    if score < config.JERSEY_MIN_CORRELATION or score - runner < config.JERSEY_MIN_MARGIN:
+    return best, score, score - runner
+
+
+def match_template(patch, height, examples):
+    best, score, margin = template_evidence(patch, height, examples)
+    if score is None or score < config.JERSEY_MIN_CORRELATION or margin < config.JERSEY_MIN_MARGIN:
         return None, score
     return best, score
 

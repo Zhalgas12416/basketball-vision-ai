@@ -278,6 +278,61 @@ One clip, 109 calibration and 112 later evaluation observations. The same player
 
 No wrong identities were observed on those labelled sightings. Neither direct read counts nor switch counts include an identity ground truth for ambiguous images. At the frozen 9.725 cutoff, the filter retained 25 of 37 readable crops and passed 31 of 75 others. Its F1 fell from 0.918 to 0.538. Keep it optional. Selecting the three most detailed crops per segment yielded 25 correct hybrid assignments and three switches. Adaptive cropping, estimated masks, bicubic upscaling, sharpening and CLAHE individually yielded 25, 20, 30, 15 and 30 correct hybrid assignments. None improved on native crops.
 
+### Temporal routing and revalidation
+
+The default `--routing off` preserves the previous identification paths. Select a routing mode with native stills, team templates and a local fallback model. Use the separate offline VLM environment and end the SAM process first.
+
+```powershell
+& $python main.py identify runs/appearance-01 --templates data/jerseys --native runs/native --region 650 100 2150 1250 --fallback-smolvlm weights/SmolVLM2 --single-tile --routing adaptive --out runs/routed-01
+```
+
+Replace the example region with the exact source bounds of the native cache. All three opt-in policies apply the detail threshold to template misses. Add `--quality-filter` to include contact sheets. The local `routing.jsonl` records per-sample segment, time, template evidence, detail, check and action, VLM batch and output, accepted number, confirmation event and final identity.
+
+* **fixed** keeps checking the template on each sample. A confirmed number suppresses fallback requests for 0.8 seconds after supporting evidence.
+* **adaptive** increases this interval with supporting votes in the most recent six accepted observations, up to 1.6 seconds. Template matches are fresh evidence even during a pause. Neither policy permanently locks an ID. Gaps over 0.55 seconds, intervening box overlaps above the team IoU threshold and expiry reopen sampling. Contradictions to an established winner invalidate the disputed prefix and require fresh votes. A new segment begins with no evidence. An interruption clears the live confirmation, while uncontradicted historical votes remain available for offline stitching.
+* **top3** ranks all samples in each segment by native detail, breaking ties by frame. Template matches are always preserved. Only eligible misses within the best three may reach the VLM. This is retrospective and requires the segment to end.
+
+The optional path stores native torso patches in host memory for the clip. Model execution stays batch-limited. Keep runs clip-sized. Routing values and sweep grids live in `configs/config.py`.
+
+#### Reproduce the paired comparison
+
+Use the same native reference, templates, cached native batch-two outputs and independent labels as the paired benchmark above. Run each policy in its own process while disconnected. Use a new output directory for a new measurement. Exclude template source frames from both periods. Choose the split before inspecting evaluation results.
+
+```powershell
+$params = @("--run","runs/appearance-01","--reference","runs/identified-01","--templates","data/jerseys","--native","runs/native","--weights","weights/SmolVLM2","--out","runs/routing-01","--split","728")
+foreach ($mode in "template","vlm","hybrid","filtered","fixed","adaptive","tighter","adaptive_tighter","top3") {
+    & $python run_jersey_routing.py @params --policy $mode
+    if ($LASTEXITCODE -ne 0) { throw "Failed policy $mode" }
+}
+& $python score_jersey_routing.py @params --labels data/annotations/jersey_truth.csv --cached runs/paired-01
+```
+
+Use `--cached-only` on the scoring command to run the parameter sweeps without CUDA. Each period has its own state. Correlation, margin, detail and weak-match floor sweeps use one changed threshold at a time. The native VLM run supplies cached predictions for requests, so replay cannot measure latency or capture changes from rebatching. Compare the fresh and cached decision differences in `comparison.csv` and the per-policy logs. The JSON report contains the complete sweeps and Pareto sets.
+
+Times cover Layer 2 from reading the frozen tracks, sample manifest, stills and templates through crop extraction, model load, routing, final votes and stitching. They exclude Python process startup, upstream team clustering, tracking and report writes. VLM time includes processor and decode, with CUDA synchronization. Final voting and VLM time are subsets of routing time. Warm time subtracts model loading from that same run and is an estimate. Memory peaks include model load and refer to the PyTorch allocator. A crop input and a batched model invocation are counted separately.
+
+Accuracy is exact digits per readable observation. Precision uses only emitted digits on those observations. Coverage includes all named sightings, with wrong assignments reported separately. Switches include changes of temporary ID. Fragmentation counts named runs after an intervening unassigned sighting of a labelled player. Confirmation delay is video time from segment entry to a vote supporting a correct final assignment, including batch wait and segment-end wait for top-three selection. Medians exclude unconfirmed segments. The offline stitched mapping can backfill earlier frames. Pareto sets maximize correct named sightings and minimize seconds. Check errors, switches and confirmation delay separately.
+
+Intervals resample whole team-number histories in 5,000 paired bootstrap draws. Shared game, team clusters, camera, templates and recurring players limit independence. The later period was previously used for crop-quality experiments. Interpret these intervals as within-clip sensitivity, especially when every sampled player has the same difference. Neither a zero observed difference nor a narrow interval demonstrates equivalence on other games.
+
+#### Native routing results on the development clip
+
+Of 221 sampled observations, the first 109 were used for calibration. The later 112 included 37 readable sightings of six players. Each policy ran once in a separate process. The 4-bit VLM used one tile and batches of at most two. Fresh decisions matched cached answers and sampled identities for every policy.
+
+| Policy | Exact digits / 37 | Correct named sightings / 37 | Switches | VLM inputs / batches | Seconds including load | Median vote delay (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Template | 13 | 18 | 1 | 0 / 0 | 1.69 | 0.40 |
+| VLM | 28 | 12 | 3 | 112 / 56 | 27.40 | 0.20 |
+| Hybrid | 26 | 30 | 1 | 96 / 48 | 27.08 | 0.30 |
+| Filter misses | 24 | 30 | 1 | 46 / 23 | 17.94 | 0.40 |
+| Fixed pause | 22 | 30 | 1 | 42 / 23 | 20.80 | 0.20 |
+| Adaptive pause | 22 | 30 | 1 | 42 / 23 | 17.27 | 0.20 |
+| Detail cutoff 11 | 22 | 27 | 1 | 34 / 17 | 16.04 | 0.40 |
+| Adaptive with cutoff 11 | 21 | 27 | 1 | 31 / 19 | 15.58 | 0.30 |
+| Top three | 22 | 30 | 1 | 26 / 13 | 13.99 | 1.62 |
+
+Templates and top-three selection form the measured speed versus correct-identity frontier. Top-three is the offline recommendation when waiting for segment completion is acceptable. Adaptive checks are the alternative for earlier decisions. The latter confirmed seven of nine labelled segments online versus eight for the unrestricted hybrid. No wrong assignments or interrupted named runs were observed on the labelled sightings. The player-resampled 95% interval for top-three correct coverage was 41.7% to 100%. Do not interpret single-run timing gaps as repeatable speed differences.
+
 ### Audit identity decisions
 
 1. A jump or gap splits a temporary ID into segments. A brief outlier followed by a return is left unlabelled. Each segment needs at least two matching readings, at least 75% agreement and no competing number with two votes. Samples are at least 0.15 seconds apart.

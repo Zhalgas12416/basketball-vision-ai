@@ -36,3 +36,5 @@ Thumbs.db
 *.pth
 *.safetensors
 *.onnx
+
+/run_routing_local.py
