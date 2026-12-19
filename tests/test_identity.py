@@ -158,6 +158,24 @@ class IdentityRunTests(unittest.TestCase):
         review = read_review(self.out / "review.html")
         self.assertTrue(all(f["players"][0]["id"] == "B#00" for f in review["frames"]))
 
+    def test_hybrid_preserves_templates_and_skips_low_detail(self):
+        with patch("identify_run.load_smolvlm", return_value=self.fail), \
+                patch("identify_run.assess", return_value=(0., "low_detail")):
+            main(["identify", str(self.run), "--templates", str(self.templates),
+                  "--fallback-smolvlm", "model", "--quality-filter", "--out", str(self.out)])
+        stats = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(stats["identified_observations"], {"B#00": 12})
+        self.assertEqual(stats["reader"], "hybrid")
+
+    def test_hybrid_rejects_unknown_number(self):
+        with patch("identify_run.load_smolvlm", return_value=lambda batch: ["10"]*len(batch)), \
+                patch("identify_run.match_template", return_value=(None, .2)):
+            main(["identify", str(self.run), "--templates", str(self.templates),
+                  "--fallback-smolvlm", "model", "--out", str(self.out)])
+        stats = json.loads((self.out / "summary.json").read_text())
+        self.assertGreater(stats["smolvlm"]["inputs"], 0)
+        self.assertEqual(stats["number_reads"], 0)
+
     def test_model_batches_and_unknowns(self):
         with patch("identify_run.load_smolvlm", return_value=lambda batch: [
                 "7" if np.asarray(image).mean() > 128 else None for image in batch]):

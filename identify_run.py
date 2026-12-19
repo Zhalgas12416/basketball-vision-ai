@@ -16,9 +16,11 @@ from adapters.track_cache import read_tracks, write_tracks
 from analysis_run import frame_groups
 from configs import config
 from identification.jersey_ocr import load_smolvlm, load_templates, match_template, torso
+from identification.jersey_quality import assess
 from identification.teams import clean_torsos, cluster_teams
 from identification.track_stitcher import segment, split_track, stitch
 from pipeline import export_positions, save_json
+from visualization.jersey_quality import save_sheet, tile
 from visualization.review import read_review, save_review
 
 
@@ -42,11 +44,16 @@ def check_still(image, preview, region, size):
 
 
 def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None,
-             single_tile=False):
+             single_tile=False, quality_filter=False, fallback_smolvlm=None):
     if (templates is None) == (smolvlm is None):
         raise ValueError("Choose one jersey reader")
+    hybrid = fallback_smolvlm is not None
+    if hybrid:
+        if templates is None:
+            raise ValueError("--fallback-smolvlm requires --templates")
+        smolvlm = fallback_smolvlm
     if single_tile and smolvlm is None:
-        raise ValueError("--single-tile requires --smolvlm")
+        raise ValueError("--single-tile requires a SmolVLM2 reader")
     if (native is None) != (region is None):
         raise ValueError("Provide --native and --region together")
     model = json.loads((run / "calibration.json").read_text(encoding="utf-8"))
@@ -100,18 +107,21 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
     teams = {i: rec["team"] for i, rec in cluster_teams(samples).items()}
     examples = load_templates(templates) if templates is not None else {}
     seeds = {k for group in examples.values() for _, k, _ in group}
+    roster = {team: {d for d, _, _ in group} for team, group in examples.items()}
     diagnostics = {}
     reader = (load_smolvlm(smolvlm, diagnostics=diagnostics, single_tile=single_tile)
               if smolvlm is not None else None)
     reads, scores, last = defaultdict(dict), {}, {}
     batch = []
     images = 0
+    tiles, page, decisions = [], 0, Counter()
 
     def flush():
         if batch:
+            diagnostics["inputs"] = diagnostics.get("inputs", 0) + len(batch)
             answers = reader([patch for _, _, patch in batch])
             for (i, fid, _), answer in zip(batch, answers, strict=True):
-                if answer is not None:
+                if answer is not None and (not hybrid or answer in roster[teams[i]]):
                     reads[i][fid] = answer
             batch.clear()
 
@@ -136,7 +146,7 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                 continue
             i = lookup[key]
             team = teams[i]
-            if team is None or (reader is None and team not in examples):
+            if team is None or (templates is not None and team not in examples):
                 continue
             if row.timestamp_s - last.get(i, -1) < config.JERSEY_INTERVAL_S - 1e-6:
                 continue
@@ -145,7 +155,21 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                 continue
             patch, height = crop
             last[i] = row.timestamp_s
-            scores[key] = None
+            if hybrid:
+                answer, scores[key] = match_template(patch, height, examples[team])
+                if answer is not None:
+                    reads[i][fid] = answer
+                    continue
+            if quality_filter:
+                quality, reason = assess(patch)
+                decisions[reason] += 1
+                tiles.append(tile(patch, key, quality, reason))
+                if len(tiles) == 25:
+                    save_sheet(out, tiles, page)
+                    page += 1
+                if reason != "accepted":
+                    continue
+            scores.setdefault(key, None)
             if reader is None:
                 answer, scores[key] = match_template(patch, height, examples[team])
                 if answer is not None:
@@ -155,6 +179,8 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                 if len(batch) >= config.JERSEY_BATCH_SIZE:
                     flush()
     flush()
+    if tiles:
+        save_sheet(out, tiles, page)
     if not images:
         raise ValueError("No matching non-template images on the preview timeline")
     segments = [s for i, part in enumerate(parts) if (s := segment(part, teams[i], reads[i]))]
@@ -199,6 +225,10 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                   identified_observations=counts,
                   settings={k: v for k, v in vars(config).items()
                             if k.startswith(("JERSEY_", "SEGMENT_", "STITCH_"))})
+    if hybrid:
+        result["reader"] = "hybrid"
+    if quality_filter:
+        result["quality_filter"] = dict(decisions)
     if smolvlm is not None:
         result["smolvlm"] = dict(single_tile=single_tile, **diagnostics)
     save_json(out / "summary.json", result)

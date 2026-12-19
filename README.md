@@ -246,6 +246,38 @@ Accuracy counts exact digit matches over all labelled crops. Coverage counts acc
 
 The exploratory `template_then_vlm` result keeps every accepted template read. For abstentions it accepts a native batch-two VLM answer only if that kit has a template for the number. This uses cached predictions, so the hybrid has no separately measured runtime. This rule cannot discover unseen jersey numbers and is only used in the benchmark.
 
+### Optional jersey readability filter
+
+Add `--quality-filter` to `main.py identify` for either reader. With templates plus `--fallback-smolvlm weights/SmolVLM2 --single-tile --quality-filter`, all template matches are retained. Only misses go through the filter, and the VLM must return a known number for the same kit. Omit it for the existing behavior. Use native stills at the calibrated scale. The preview team filter still runs first. Only candidates reaching the filter appear on its sheets. Rejected observations consume the normal sampling interval to preserve the comparison timeline. They contribute no OCR votes. Inspect local `quality_*.png` sheets in the output folder. Yellow outlines the torso. Green or red marks the area measured for acceptance or rejection. The displayed value is a detail score, not a probability.
+
+For an RGB patch of height H and width W, convert to grayscale float32. Subtract a Gaussian blur with sigma max(1, H/24) and average the absolute residual over the middle half of the width and middle two thirds of the height. This emphasizes strokes and reduces the influence of arms and background. Texture can pass this test, and faint digits can fail. The configured threshold is specific to the development clip.
+
+For an offline comparison, use the same native template reference as the paired benchmark. Run the following in a disconnected VLM environment. The three readers are templates, native single-tile SmolVLM2 and a template-first fallback restricted to that kit's template numbers. The hybrid is experimental. The measured filtered hybrid gates both readers. The fallback-only replay restores native template hits and reuses the same VLM requests. Its wall time was not measured separately. No additional model is needed for the GrabCut foreground estimate. It is a proxy for box-only data.
+
+```powershell
+$shared = @("--run","runs/appearance-01","--reference","runs/identified-01","--templates","data/jerseys","--native","runs/native","--weights","weights/SmolVLM2","--out","runs/quality-01","--split","728")
+& $python measure_jersey_quality.py @shared
+& $python score_jersey_quality.py @shared --visibility data/annotations/jersey_visibility.csv --labels data/annotations/jersey_truth.csv --cached runs/paired-01
+```
+
+Label shuffled crops before checking predictions. The visibility CSV needs `frame_id,temp_track_id,visibility` with one of `readable`, `partial`, `unreadable`, `number-not-visible` per crop. Only complete, certain reads get a digit label. Partial means a fragment is legible. Unreadable means print is visible without a legible digit. The last class includes side views and people without numerals. Digit errors are undefined on unlabelled crops. The report counts emitted answers and tens separately.
+
+Set the split before analysis. Earlier frames calibrate each feature by maximum F1. Later frames alone supply OCR votes and identity links. Use a separate output folder per run. Without a timing file the scorer reports cached replays only. The temporal comparison retains up to three highest-detail crops per segment. Timing starts with extracted RGB crops and includes transformation, filtering, CPU template matching where applicable, batching, inference and decoding. It excludes I/O, tracking, diagnostics and model loading. GPU memory measures the PyTorch allocator. The crop-to-scored-ID estimate adds timed CPU voting for both vote minima, stitching and scoring to the measured reader time. Batch membership changes can alter generated answers. Cached selection and fresh inference are labelled separately.
+
+#### Development check
+
+One clip, 109 calibration and 112 later evaluation observations. The same players and camera recur across periods. Team clusters and templates use same-clip information, including template frames from the later period. Template source frames are excluded from scoring. The later period is held out for threshold calibration only. The labels are visual AI annotations, with an independent blind reading and conservative digit agreement. No human adjudication. Treat fallback-only selection as exploratory because it followed inspection of the results.
+
+| Strategy | Exact digits / 37 | Correct identities / 37 | Switches | VLM inputs |
+| --- | ---: | ---: | ---: | ---: |
+| Templates | 13 | 18 | 1 | 0 |
+| VLM | 28 | 12 | 3 | 112 |
+| Hybrid | 26 | 30 | 1 | 96 |
+| Filter both hybrid readers | 21 | 28 | 2 | 46 |
+| Filter hybrid fallback only, replay | 24 | 30 | 1 | 46 |
+
+No wrong identities were observed on those labelled sightings. Neither direct read counts nor switch counts include an identity ground truth for ambiguous images. At the frozen 9.725 cutoff, the filter retained 25 of 37 readable crops and passed 31 of 75 others. Its F1 fell from 0.918 to 0.538. Keep it optional. Selecting the three most detailed crops per segment yielded 25 correct hybrid assignments and three switches. Adaptive cropping, estimated masks, bicubic upscaling, sharpening and CLAHE individually yielded 25, 20, 30, 15 and 30 correct hybrid assignments. None improved on native crops.
+
 ### Audit identity decisions
 
 1. A jump or gap splits a temporary ID into segments. A brief outlier followed by a return is left unlabelled. Each segment needs at least two matching readings, at least 75% agreement and no competing number with two votes. Samples are at least 0.15 seconds apart.

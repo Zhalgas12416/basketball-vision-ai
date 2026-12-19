@@ -15,6 +15,7 @@
 .venv-sam/
 .venv-vlm/
 /run_local_jerseys.py
+/run_quality_local.py
 __pycache__/
 *.py[cod]
 .pytest_cache/

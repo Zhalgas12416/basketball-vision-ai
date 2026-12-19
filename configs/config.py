@@ -56,6 +56,7 @@ TEAM_MIN_AGREEMENT = 0.80
 TEAM_MIN_SEPARATION = 0.18
 
 # Offline jersey readings and tracklet association. Times are presentation seconds.
+JERSEY_MIN_DETAIL = 9.725  # calibrated on native torso crops, 8-bit gray units
 JERSEY_INTERVAL_S = 0.15
 JERSEY_MIN_VOTES = 2
 JERSEY_MIN_AGREEMENT = 0.75
