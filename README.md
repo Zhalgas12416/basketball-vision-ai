@@ -381,3 +381,66 @@ Keep all footage, annotations and preview files private under `data/` or `runs/`
 ## Day 1 study materials
 
 The [NumPy exercise](practice/day_01.py) reproduces the projection in [the lecture note](docs/day-1-lecture-note.tex). Run it with `& $python practice/day_01.py` to check all three stages.
+
+## Unified timeline and trajectory review
+
+Run from the project root with Python 3.12+ and requirements.txt. This CPU pass
+reads local caches. No perception or jersey model is loaded. Choose a new output
+directory for each run.
+
+```powershell
+python timeline_run.py --players runs/quality_replay_01 --ball runs/court_02_cascade --compare runs/court_02_color --labels data/annotations/court_02_timeline.csv --roles data/annotations/court_02_roles.csv --split 588 --method gap_ca --out runs/unified_review --video 'data/raw_clips/training recording 2.mov'
+```
+
+Use --method raw for the bypass. Omit --video to skip the annotated movie and
+four diagnostic plots. Local labels have clip_id,frame_id,u,v,state,scene.
+Use blank pixel pairs for occlusions and UNKNOWN for unscorable control.
+CONTROL indicates a player, FREE and OFFICIAL indicate no player control.
+Optional roles have clip_id,temp_track_id,first,last,role with inclusive
+referee intervals. Keep media, annotations and runs out of Git.
+
+Join timeline.parquet and ball_trajectory.parquet one-to-one by clip_id and
+frame_id, checking timestamp_s. Join players.parquet one-to-many on those keys.
+unified_timeline.csv repeats frame fields for each player. A player_id can
+still be a temporary ID. Only persistent_id indicates a resolved jersey label.
+Track gaps and identity label changes are audit flags, not verified ID switches.
+The foot estimate is the bottom centre of each image box. Use --landmarks
+with a calibration reference JSON for the same source frame to set court_size,
+units, region and correspondences. Reserve independent points with check=true.
+The existing four lane corners exactly determine a homography. There are no
+independent check points or verified metric dimensions. Treat coordinates
+outside the reference region as extrapolations.
+
+Ball coordinates are native pixels with v increasing down. Derivatives use
+pixels per second and pixels per second squared. Covariance is in squared pixels.
+gap_ca reports original centres for accepted measurements, CA state derivatives,
+and short forecasts limited by time and covariance. Rejected measurements remain
+in raw_u/raw_v. DETECTED uses sensor variance, PREDICTED uses propagated variance.
+CONTROL_GRACE can briefly retain a visible, previously confirmed owner and never
+establishes a new one. Only accepted measurements advance the possession FSM.
+
+### Reading the comparison
+
+trajectory_metrics.json describes the full export and split evaluation.
+reconstruction_comparison.csv scores each stream separately. Noise and gating
+are swept on the pre-split interval with RTS and shared across Kalman methods.
+Evaluation restarts the state at the split. Errors are conditional on coverage.
+Hits count all labelled centres within 16 pixels. Blank rates lack a denominator.
+Intervals resample one-second blocks of paired errors where possible. The gap1,
+gap3 and gap6 columns hide consecutive measured frames in separate replays.
+Natural gaps and synthetic trajectories are scored separately. Timings in the
+CSV are median reconstruction times over five runs. Export timing includes
+cache reads, reconstruction, control and table writes, excluding tuning, method
+comparisons, video rendering and upstream inference.
+
+On this single 60 Hz interval the identity cache inherited missing ball rows.
+The separate colour and cascade caches contained 357 and 396 measurements.
+The cascade gave 148 hits on 217 visible evaluation frames. Linear interpolation
+gave 152, gap_ca gave 156 with one misplaced estimate. gap_ca was introduced
+after inspecting CA results and is exploratory. Linear recovered 64/66 hidden
+six-frame observations versus 22/66 for gap_ca. Calibration also favoured
+linear on hits (33 vs 31). No absent-ball negative set supports a false-alarm
+estimate. The visual annotations are estimates from footage, without independent
+human adjudication. Shared camera, players, repeated images and earlier sparse
+development labels limit generalization. Binary player control was confirmed
+on only 14 of 60 positive frames. Do not infer reliable event timing from this trial.
