@@ -1,0 +1,89 @@
+"""Timestamp-spaced evidence for unresolved tracks, preserving prior jersey decisions."""
+from collections import Counter, defaultdict
+import numpy as np
+
+from adapters.base_tracker import Observation
+from adapters.player_recovery import box
+from configs import player_recovery as cfg
+from identification.track_stitcher import Segment, split_track, stitch
+
+
+def independent(a,b):
+    x,y = (np.frombuffer(r["signature"],np.uint8).astype(float) for r in (a,b))
+    return np.abs(x-y).mean() >= cfg.MIN_CHANGE
+
+
+def contrast(row):
+    if not row.get("signature"):
+        return 0.
+    upper = np.frombuffer(row["signature"],np.uint8).reshape(24,20)[5:15]
+    return float(np.percentile(upper,98)-np.median(upper))
+
+
+def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg.CONTRAST):
+    tracks, lookup, occupied = defaultdict(list),{},set()
+    for r in rows:
+        pid = r["temp_track_id"]
+        fid = r["frame_id"]
+        r["team"] = r["prior_team"]
+        original = r["prior_id"]
+        r.update(player_id=original,live_id=original,identity_confidence=None,vote=False)
+        if "#" in original:
+            occupied.add((fid,original.split("-")[0]))
+            continue
+        tracks[pid].append(Observation(r["clip_id"],fid,r["timestamp_s"],"player",box(r),
+                                       "manual",temp_track_id=pid))
+        lookup[fid,pid] = r
+    segments,audit,shares = [],[],{}
+    for pid,obs in tracks.items():
+        for group in split_track(obs):
+            history,accepted = [],[]
+            prior = set()
+            for item in group:
+                t = item.timestamp_s
+                row = lookup[item.frame_id,pid]
+                team = row["team"]
+                history = [r for r in history if t-r["timestamp_s"]<=cfg.WINDOW]
+                number = row["number_read"]
+                if (number and team and contrast(row)>=floor and row["provenance"] in ("DETECTED","RECOVERED")
+                        and (not history or t-history[-1]["timestamp_s"]>=cfg.VOTE_SPACING-1e-7)
+                        and (not distinct or all(independent(row,r) for r in history))):
+                    history.append(row)
+                    prior.add(number)
+                    row["vote"] = True
+                votes = Counter()
+                for r in history:
+                    if team==r["team"]:
+                        votes[r["number_read"]] += r["read_score"] if weighted else 1.
+                if not votes:
+                    continue
+                winner,value = votes.most_common(1)[0]
+                share = value/sum(votes.values())
+                hits = [r for r in history if r["number_read"]==winner and r["team"]==team]
+                if (len(hits)>=minimum and share>=cfg.MIN_SHARE and
+                        not any(winner in alt and winner!=alt for alt in prior)):
+                    row["live_id"] = f"{team}#{winner}"
+                    accepted.append((team,winner,hits[0]["frame_id"],hits[-1]["frame_id"],share))
+            identities = {a[:2] for a in accepted}
+            if len(identities)==1:
+                team,number,first,last,share = accepted[-1]
+                support = [x for x in group if lookup[x.frame_id,pid]["team"] in (None,team) and
+                           any(abs(x.timestamp_s-lookup[k,pid]["timestamp_s"])<=cfg.WINDOW
+                               for k in (first,last))]
+                for x in support:
+                    shares[x.frame_id,pid] = share
+                segments.append(Segment(support,team,number,first,last))
+            audit.append(dict(temp_track_id=pid,first=group[0].frame_id,last=group[-1].frame_id,
+                              evidence="conflict" if len(identities)>1 else
+                              "supported" if identities else "abstain",
+                              candidates=sorted(f"{k}#{n}" for k,n in identities)))
+    mapping,conflicts = stitch(segments,tracks)
+    simultaneous = Counter((r["frame_id"],r["live_id"].split("-")[0]) for r in rows)
+    for key,r in lookup.items():
+        if simultaneous[r["frame_id"],r["live_id"]]>1:
+            r["live_id"] = r["prior_id"]
+        if key in mapping and (key[0],mapping[key].split("-")[0]) not in occupied:
+            r["player_id"] = mapping[key]
+            r["team"] = mapping[key].split("#")[0]
+            r["identity_confidence"] = shares[key]
+    return audit,conflicts

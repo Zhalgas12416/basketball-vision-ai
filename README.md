@@ -506,3 +506,57 @@ per-frame cost. Timing compares median decision replay plus amortized optional
 visual work, excluding shared decode and feature preparation. Baseline timing
 uses a fresh full-clip FSM run amortized over frames. Export timing includes
 all local visual experiments and excludes benchmark sweeps and video rendering.
+
+## Optional player recovery and identity audit
+
+This pass consumes the original timeline, native-pixel player boxes and cached
+person proposals. It never overwrites the original runs. Keep recordings,
+reference CSVs, weights and results local. Use a new output directory.
+
+```powershell
+python recovery_run.py --video 'data/raw_clips/training recording 2.mov' --run runs/unified_03 --out runs/recovery_review --proposals runs/player_proposals --labels data/annotations/recovery_people.csv --size 2880 1800 --review 610 669 --subject 'A#2'
+```
+
+The review interval and subject select scoring and rendering only. The local
+reference columns are frame_id,subject,team,number,x1,y1,x2,y2,visibility,uncertainty.
+The run uses the existing role exclusion intervals and control annotations.
+Use --mode baseline to bypass recovery. The proposal folder contains region.json
+and optionally full.json. Both map frame numbers to lists of native x1,y1,x2,y2,
+score rows. The regional detector centers a square on the median player location.
+The player_proposals module takes video, player cache, output folder, mode
+(region or full), first frame and last frame. Only use local model runs in an
+isolated offline environment. The optional recovery_gpu.py commands sam and vlm
+run in separate environments. See --help for arguments. Use --sam to include
+cached SAM proposals and --vlm to compare cached VLM readings. These GPU paths
+have mock tests only.
+
+Use player_tracks_improved.parquet for physical positions. Keep provenance
+when consuming DETECTED, RECOVERED, PROPAGATED or PREDICTED rows. Only the
+first two supply new jersey evidence. Existing resolved identities are kept.
+The added font reader targets bright print on the dark team. Its four votes
+must be separated in time and differ in appearance. Contrast and correlation
+are heuristic filters. The identity confidence is a vote share, not a calibrated
+probability. live_id uses evidence available to the new reader so far, while
+player_id allows retrospective assignment. Upstream cached team and identity
+labels can themselves contain future evidence. This is an offline evaluation.
+
+### Fixed-clip findings
+
+The original Windows cache matched the target in 20 of 60 frames. Regional
+redetection supplied 40 boxes. Four usable votes at frames 658, 663, 666 and
+669 resolved the identity on the last frame. Offline stitching labelled all 60.
+A separate full-view CPU detector replay in a different environment showed a
+score drop below the strong gate at frame 631. Changing suppression there did
+not solve the dropout. The Windows comparison used cached regional proposals
+for frames 580 through 710. It excludes the uncompleted Windows full-view rerun.
+
+Across 590 marked player frames, coverage rose from 446 to 560 and correct
+offline identities from 157 to 318. The original control FSM confirmed the
+correct track on 14 of 60 positive frames and the improved replay on 19. The
+improved run also made one false control assignment. Keep this path optional.
+Results are exploratory. References were visually keyed with interpolation
+and high-uncertainty boxes excluded. The later subset shares the same camera
+and some players. It overlaps the end of the review sequence. There is no
+independent game validation or exhaustive ground truth for global HOTA, MOTA,
+IDF1 or precision. Review the two videos, per-frame audit, identity evidence,
+tracking comparison and possession impact before deciding on defaults.
