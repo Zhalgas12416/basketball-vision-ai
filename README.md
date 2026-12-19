@@ -444,3 +444,65 @@ estimate. The visual annotations are estimates from footage, without independent
 human adjudication. Shared camera, players, repeated images and earlier sparse
 development labels limit generalization. Binary player control was confirmed
 on only 14 of 60 positive frames. Do not infer reliable event timing from this trial.
+
+## Possession review
+
+Use the unified export plus the original player and ball caches. This is a
+separate CPU analysis pass. It checks the original FSM against the saved
+timeline, leaves upstream caches alone and produces no game events.
+
+```powershell
+python possession_run.py --run runs/unified_03 --players runs/quality_replay_01 --ball runs/court_02_cascade --roles data/annotations/court_02_roles.csv --labels data/annotations/court_02_possession.csv --split 588 --policy flow --feature chest --video 'data/raw_clips/training recording 2.mov' --out runs/possession_review
+```
+
+Select a new output folder. Use --policy baseline for original decisions,
+time for timestamp hysteresis, flow for experimental optical retention.
+See configs/possession.py for choices. Omitting video skips visual experiments.
+The local reference CSV extends the timeline labels with subject, team, cx,
+cy, height, visibility and uncertainty. Reference cx and cy are approximate
+upper torso points in native pixels. Mark ambiguous frames UNKNOWN. No labels
+enter the association rule. Manual referee intervals are shared by all runs.
+
+The frame table carries decisions, reasons, state age, time since measurement,
+reference disagreements, and ranked IDs and costs. The candidate table contains
+only frames with a ball position. Join on clip_id and frame_id. Cost is lower
+for closer matches. Segmentation uses a small GrabCut ROI near the ball. The
+lateral edges of the torso band are crude wrist proxies. No pose network or
+saved segmentation masks were available. The visual comparisons use the same
+threshold across features and are exploratory.
+
+Only accepted observations establish PLAYER_CONTROL. A 33 ms lock needs
+consistent observations. CONTROL_GRACE is a prior owner retained under a
+time bound. Optical support requires surviving forward/backward Lucas-Kanade
+points from ball and torso patches within 0.42 body heights. It expires by
+0.65 s and cannot initiate a new assignment. Texture drift remains possible.
+CONTESTED indicates spatial ambiguity. EXCLUDED flags an official nearby.
+UNASSIGNED makes no claim about flight or loose-ball status.
+
+On the evaluation portion of this one clip, correct physical track confirmations
+rose from 14 to 16 of 60 positives. Including tentative retention gives 16
+versus 41. The last correct frame was 652. No persistent jersey was resolved
+for the controller. Immediate locking confirmed 18 but failed a simulated
+single-frame spike. The wrist proxy caused nine wrong confirmations. Flow is
+an optional continuity experiment. Keep tentative rows distinct in analysis.
+
+The comparison separates pre-split calibration, evaluation, partial reference
+oracles and simulations. Oracle player input replaces or adds the visually
+marked owner box only on positive frames. It leaks presence by design and
+does not replace other player tracks. The experiments lack independent footage
+and human adjudication. Seven development positives and one evaluation control
+interval cannot support reliable model selection, interval confidence limits
+or a release-delay estimate. Several images repeat. The flow policy was added
+after inspecting failures on this clip. Revalidate on new possessions.
+
+Exact track scoring links annotated torso positions to nearby compatible boxes
+and carries the last link only for grace. Jersey accuracy is separate. Binary
+metrics count only PLAYER_CONTROL as positive. A missing negative therefore
+counts as a binary true negative. See the full state confusion matrix alongside
+precision. ECE uses five bins of heuristic control evidence. These scores are
+not calibrated probabilities. The Pareto flag compares correct confirmations,
+wrong assignments including grace, total correct including grace and estimated
+per-frame cost. Timing compares median decision replay plus amortized optional
+visual work, excluding shared decode and feature preparation. Baseline timing
+uses a fresh full-clip FSM run amortized over frames. Export timing includes
+all local visual experiments and excludes benchmark sweeps and video rendering.
