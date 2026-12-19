@@ -41,9 +41,12 @@ def check_still(image, preview, region, size):
         raise ValueError("Native image does not match the preview region")
 
 
-def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None):
+def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None,
+             single_tile=False):
     if (templates is None) == (smolvlm is None):
         raise ValueError("Choose one jersey reader")
+    if single_tile and smolvlm is None:
+        raise ValueError("--single-tile requires --smolvlm")
     if (native is None) != (region is None):
         raise ValueError("Provide --native and --region together")
     model = json.loads((run / "calibration.json").read_text(encoding="utf-8"))
@@ -97,7 +100,9 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
     teams = {i: rec["team"] for i, rec in cluster_teams(samples).items()}
     examples = load_templates(templates) if templates is not None else {}
     seeds = {k for group in examples.values() for _, k, _ in group}
-    reader = load_smolvlm(smolvlm) if smolvlm is not None else None
+    diagnostics = {}
+    reader = (load_smolvlm(smolvlm, diagnostics=diagnostics, single_tile=single_tile)
+              if smolvlm is not None else None)
     reads, scores, last = defaultdict(dict), {}, {}
     batch = []
     images = 0
@@ -194,5 +199,7 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                   identified_observations=counts,
                   settings={k: v for k, v in vars(config).items()
                             if k.startswith(("JERSEY_", "SEGMENT_", "STITCH_"))})
+    if smolvlm is not None:
+        result["smolvlm"] = dict(single_tile=single_tile, **diagnostics)
     save_json(out / "summary.json", result)
     return result

@@ -13,6 +13,8 @@
 # Python and editor files
 .venv/
 .venv-sam/
+.venv-vlm/
+/run_local_jerseys.py
 __pycache__/
 *.py[cod]
 .pytest_cache/

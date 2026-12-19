@@ -90,6 +90,8 @@ def arguments():
     reader = identify.add_mutually_exclusive_group(required=True)
     reader.add_argument("--templates", type=Path, help="Local team/number/frame.png examples")
     reader.add_argument("--smolvlm", type=Path, help="Local SmolVLM2 directory for 4-bit CUDA OCR")
+    identify.add_argument("--single-tile", action="store_true",
+                          help="Use one 512-pixel SmolVLM2 image tile per crop")
     identify.add_argument("--native", type=Path, help="Optional cache of f<frame_id>.png stills")
     identify.add_argument("--region", type=int, nargs=4, metavar=("U1", "V1", "U2", "V2"),
                           help="Source pixel edges of the native stills")
@@ -106,7 +108,7 @@ def execute(args, out):
     if args.command == "identify":
         from identify_run import identify
         return identify(args.run, out, templates=args.templates, smolvlm=args.smolvlm,
-                        native=args.native, region=args.region)
+                        native=args.native, region=args.region, single_tile=args.single_tile)
 
     if args.command == "retrack":
         from pipeline import retrack_players

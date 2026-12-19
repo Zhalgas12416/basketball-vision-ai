@@ -17,14 +17,15 @@ def number(text):
     return text if re.fullmatch(r"[0-9]{1,2}", text) else None
 
 
-def vote(readings):
+def vote(readings, *, minimum=None):
     """Input is a mapping from distinct frame IDs to accepted digit strings."""
+    minimum = config.JERSEY_MIN_VOTES if minimum is None else minimum
     counts = Counter(readings.values())
     if not counts:
         return None
     best, n = counts.most_common(1)[0]
-    if (n < config.JERSEY_MIN_VOTES or n / len(readings) < config.JERSEY_MIN_AGREEMENT
-            or any(v >= config.JERSEY_MIN_VOTES for k, v in counts.items() if k != best)):
+    if (n < minimum or n / len(readings) < config.JERSEY_MIN_AGREEMENT
+            or any(v >= minimum for k, v in counts.items() if k != best)):
         return None
     return best
 
@@ -96,7 +97,11 @@ def match_template(patch, height, examples):
     return best, score
 
 
-def load_smolvlm(folder):
+DEFAULT_PROMPT = ("Read the central player's jersey number. "
+                  "Return only one or two digits, or ? if obscured, ambiguous or unreadable.")
+
+
+def load_smolvlm(folder, *, diagnostics=None, single_tile=False):
     """Local-only 4-bit inference in a separate process from the perception pass."""
     if not folder.is_dir():
         raise ValueError("Expected a local SmolVLM2 model directory")
@@ -111,13 +116,23 @@ def load_smolvlm(folder):
     model = AutoModelForImageTextToText.from_pretrained(
         folder, local_files_only=True, use_safetensors=True, quantization_config=quant,
         dtype=torch.float16, device_map={"": 0}).eval()
-    prompt = processor.apply_chat_template([{"role": "user", "content": [
-        {"type": "image"}, {"type": "text", "text": "Read the central player's jersey number. "
-         "Return only one or two digits, or ? if obscured, ambiguous or unreadable."}
-    ]}], add_generation_prompt=True, tokenize=False)
+    if diagnostics is not None:
+        from bitsandbytes.nn import Linear4bit
+        layers = [m for m in model.modules() if isinstance(m, Linear4bit)]
+        if (not model.is_loaded_in_4bit or not layers or
+                any(m.weight.device.type != "cuda" or m.weight.quant_state is None for m in layers)):
+            raise RuntimeError("Expected quantized CUDA weights")
+        diagnostics.update(cuda_4bit_layers=len(layers), gpu=torch.cuda.get_device_name(),
+                           device_mib=torch.cuda.get_device_properties(0).total_memory / 2**20)
+    if single_tile:
+        processor.image_processor.do_image_splitting = False
+        processor.image_processor.size = {"longest_edge": 512}
 
     @torch.inference_mode()
-    def read(patches):
+    def read(patches, *, instruction=DEFAULT_PROMPT):
+        prompt = processor.apply_chat_template([{"role": "user", "content": [
+            {"type": "image"}, {"type": "text", "text": instruction}
+        ]}], add_generation_prompt=True, tokenize=False)
         batch = processor(text=[prompt]*len(patches), images=[[p] for p in patches],
                           padding=True, return_tensors="pt").to(model.device, dtype=torch.float16)
         length = batch["input_ids"].shape[1]  # (batch, padded prompt length)

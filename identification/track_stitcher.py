@@ -57,12 +57,12 @@ class Segment:
     last_read: int
 
 
-def segment(rows, team, readings):
+def segment(rows, team, readings, *, minimum=None):
     """Each independent fragment must win its own vote."""
     if team not in ("A", "B"):
         return None
     votes = {r.frame_id: readings[r.frame_id] for r in rows if r.frame_id in readings}
-    winner = vote(votes)
+    winner = vote(votes, minimum=minimum)
     if winner is None:
         return None
     support = [i for i, digits in votes.items() if digits == winner]

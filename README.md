@@ -209,13 +209,42 @@ The CPU reader slides each scaled number over the upper body and computes normal
 
 ### Optional local SmolVLM2 reader
 
-Use a separate Python 3.12 environment with the base requirements, CUDA PyTorch, matching torchvision, `transformers==4.57.1`, `accelerate` and `bitsandbytes`. Supply a complete local [SmolVLM2](https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct) directory including the processor, chat template and safetensors. Keep the device disconnected during trained inference. This experimental path needs validation on the target GPU.
+Use a separate Python 3.12 environment with the base requirements, CUDA PyTorch, matching torchvision, `transformers==4.57.1`, `accelerate` and `bitsandbytes`. Supply a complete local [SmolVLM2](https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct) directory including the processor, chat template and safetensors. Keep the device disconnected during trained inference.
 
 ```powershell
 & $python main.py identify runs/appearance-01 --smolvlm weights/SmolVLM2 --out runs/identified-vlm
 ```
 
 The adapter loads local files only, uses 4-bit weights with FP16 computation and batches two crops. It decodes the generated suffix and accepts only one or two digits. Both readers use the same voting and motion checks.
+
+### Paired jersey benchmark
+
+Use the VLM environment alone after ending SAM. The Windows setup used Python 3.12, torch 2.10.0+cu128, torchvision 0.25.0+cu128, transformers 4.57.1, tokenizers 0.22.2 and accelerate 1.16.0. No Triton installation is needed. The offline requirements file pins only the three additional archives. Use a local directory containing the two wheels and docopt source tarball, with setuptools and wheel already available.
+
+```powershell
+$python = ".\.venv-vlm\Scripts\python.exe"
+& $python -m pip install --no-index --no-deps --no-build-isolation --require-hashes --find-links "$HOME\Downloads" -r requirements-vlm-offline.txt
+& $python -m pip check
+```
+
+Create a template identification run with native stills first. Keep its tracks, calibration, template PNGs and native region unchanged. Label shuffled central jerseys without seeing predictions, cross-check independently, and omit unclear cases. Save a private CSV with header `frame_id,temp_track_id,team,number`. Use the kit's A/B mapping and preserve leading zeros. The scorer assumes each team and number pair uniquely identifies one player in the clip. Never include template frames.
+
+Disconnect the machine before trained inference. The offline environment flags alone cannot prevent system telemetry.
+
+```powershell
+$env:HF_HUB_OFFLINE = "1"
+$env:HF_HUB_DISABLE_TELEMETRY = "1"
+$env:DO_NOT_TRACK = "1"
+& $python benchmark_jerseys.py --run runs/appearance-01 --reference runs/identified-01 --templates data/jerseys --native runs/native --weights weights/SmolVLM2 --out runs/paired-01 --labels data/annotations/jersey_truth.csv
+```
+
+The benchmark replays the reference sampling, segmentation and team assignments, verifies template predictions, and feeds both readers the same native RGB crops. A separate stress test halves both input dimensions before VLM preprocessing. Each VLM run uses a single 512-pixel tile. Pass `--single-tile` to `main.py identify --smolvlm` to reproduce the native default-prompt batch-two configuration. Normal tracking and reader defaults stay unchanged.
+
+Latency includes preprocessing and decoding after one warm-up batch, excluding crop extraction, model loading, half-size image preparation, voting and disk I/O. CUDA is synchronized before and after timing. Peaks are PyTorch allocated and reserved memory, separate from load and other applications. Output includes per-crop CSVs, timings and a summary. Add `--rescore` for the same inputs and saved predictions to evaluate more labels without CUDA.
+
+Accuracy counts exact digit matches over all labelled crops. Coverage counts accepted predictions over that denominator. Precision uses accepted predictions only. Votes use distinct frames per segment, 75% agreement and a competing-number veto at the tested vote minimum. Wrong assignments count labelled sightings with a conflicting team or number after stitching. Switches count changes of the full output ID, including suffixes and temporary IDs, between consecutive labelled observations of the same player. Sparse labels can miss switches. These measurements do not establish accuracy on unreadable crops or unseen games.
+
+The exploratory `template_then_vlm` result keeps every accepted template read. For abstentions it accepts a native batch-two VLM answer only if that kit has a template for the number. This uses cached predictions, so the hybrid has no separately measured runtime. This rule cannot discover unseen jersey numbers and is only used in the benchmark.
 
 ### Audit identity decisions
 
