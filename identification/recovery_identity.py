@@ -20,7 +20,8 @@ def contrast(row):
     return float(np.percentile(upper,98)-np.median(upper))
 
 
-def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg.CONTRAST):
+def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg.CONTRAST,
+            single_minimum=None, all_windows=False):
     tracks, lookup, occupied = defaultdict(list),{},set()
     for r in rows:
         pid = r["temp_track_id"]
@@ -60,16 +61,20 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                 winner,value = votes.most_common(1)[0]
                 share = value/sum(votes.values())
                 hits = [r for r in history if r["number_read"]==winner and r["team"]==team]
-                if (len(hits)>=minimum and share>=cfg.MIN_SHARE and
+                required = single_minimum if single_minimum and len(winner)==1 else minimum
+                if (len(hits)>=required and share>=cfg.MIN_SHARE and
                         not any(winner in alt and winner!=alt for alt in prior)):
                     row["live_id"] = f"{team}#{winner}"
                     accepted.append((team,winner,hits[0]["frame_id"],hits[-1]["frame_id"],share))
             identities = {a[:2] for a in accepted}
             if len(identities)==1:
                 team,number,first,last,share = accepted[-1]
+                anchors = {(first, last)}
+                if all_windows:
+                    anchors.update((a[2], a[3]) for a in accepted)
+                times = {lookup[k,pid]["timestamp_s"] for pair in anchors for k in pair}
                 support = [x for x in group if lookup[x.frame_id,pid]["team"] in (None,team) and
-                           any(abs(x.timestamp_s-lookup[k,pid]["timestamp_s"])<=cfg.WINDOW
-                               for k in (first,last))]
+                           any(abs(x.timestamp_s-t)<=cfg.WINDOW for t in times)]
                 for x in support:
                     shares[x.frame_id,pid] = share
                 segments.append(Segment(support,team,number,first,last))
