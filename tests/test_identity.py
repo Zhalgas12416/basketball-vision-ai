@@ -176,6 +176,16 @@ class IdentityRunTests(unittest.TestCase):
         self.assertGreater(stats["smolvlm"]["inputs"], 0)
         self.assertEqual(stats["number_reads"], 0)
 
+    def test_activity_gate_preserves_tracks_and_skips_model_inputs(self):
+        with patch("identify_run.load_smolvlm", return_value=lambda batch: self.fail("unexpected OCR")), \
+                patch("identify_run.decide", return_value=(.01, False, "low_activity_score")):
+            main(["identify", str(self.run), "--smolvlm", "model", "--active-filter", "filter",
+                  "--out", str(self.out)])
+        stats = json.loads((self.out / "summary.json").read_text())
+        self.assertGreater(stats["active_filter"]["skipped_crops"], 0)
+        self.assertEqual(list(read_tracks(self.out / "tracks.parquet")), self.rows)
+        self.assertTrue((self.out / "active_players.jsonl").is_file())
+
     def test_model_batches_and_unknowns(self):
         with patch("identify_run.load_smolvlm", return_value=lambda batch: [
                 "7" if np.asarray(image).mean() > 128 else None for image in batch]):

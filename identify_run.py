@@ -15,6 +15,8 @@ from PIL import Image
 from adapters.track_cache import read_tracks, write_tracks
 from analysis_run import frame_groups
 from configs import config
+from adapters.active_player import cues, decide, metric_court
+from adapters.player_cues import MotionSupport
 from identification.jersey_ocr import load_smolvlm, load_templates, match_template, torso
 from identification.jersey_quality import assess
 from identification.jersey_router import Policy, interruptions, route
@@ -45,7 +47,8 @@ def check_still(image, preview, region, size):
 
 
 def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None,
-             single_tile=False, quality_filter=False, fallback_smolvlm=None, routing="off"):
+             single_tile=False, quality_filter=False, fallback_smolvlm=None, routing="off",
+             active_filter="off", static_court=False):
     if (templates is None) == (smolvlm is None):
         raise ValueError("Choose one jersey reader")
     hybrid = fallback_smolvlm is not None
@@ -60,6 +63,12 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
     if (native is None) != (region is None):
         raise ValueError("Provide --native and --region together")
     model = json.loads((run / "calibration.json").read_text(encoding="utf-8"))
+    if active_filter not in ("off", "audit", "filter") or (static_court and active_filter == "off"):
+        raise ValueError("Select audit or filter for static court screening")
+    H, bounds = metric_court(model) if static_court else (None, None)
+    motion = MotionSupport()
+    activity = {}
+    skipped = 0
     ref = model["reference"]
     review = read_review(run / "review.html")
     size = ref["image_size"]
@@ -91,7 +100,16 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                 [(a["id"], tuple(a["box"])) for a in frame["players"]]):
             raise ValueError("Preview and cached player observations differ")
         seen.add(ball.frame_id)
-        for i, feature in clean_torsos(preview_image(frame), players, size, range(len(players))):
+        preview = preview_image(frame)
+        if active_filter != "off":
+            values = cues(preview, size, players, ball.timestamp_s, motion, H, bounds)
+            for person, signals in zip(players, values, strict=True):
+                probability, keep, reason = decide(signals)
+                activity[ball.frame_id, person.temp_track_id] = dict(
+                    frame_id=ball.frame_id, timestamp_s=ball.timestamp_s,
+                    temp_track_id=person.temp_track_id, **signals, probability=probability,
+                    retain=keep, reason=reason, skipped=False)
+        for i, feature in clean_torsos(preview, players, size, range(len(players))):
             features[ball.frame_id, players[i].temp_track_id] = feature
     if seen != previews.keys():
         raise ValueError("Preview outside the track timeline")
@@ -158,6 +176,10 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
             if crop is None:
                 continue
             patch, height = crop
+            if active_filter == "filter" and not activity[key]["retain"]:
+                activity[key]["skipped"] = True
+                skipped += 1
+                continue
             last[i] = row.timestamp_s
             if routing != "off":
                 candidates[key] = patch, height, examples[team]
@@ -257,6 +279,13 @@ def identify(run, out, *, templates=None, smolvlm=None, native=None, region=None
                   identified_observations=counts,
                   settings={k: v for k, v in vars(config).items()
                             if k.startswith(("JERSEY_", "SEGMENT_", "STITCH_"))})
+    if active_filter != "off":
+        with (out / "active_players.jsonl").open("w", encoding="utf-8") as log:
+            for record in activity.values():
+                log.write(json.dumps(record, allow_nan=False)+"\n")
+        result["active_filter"] = dict(mode=active_filter, static_court=static_court,
+                                       scored=len(activity), skipped_crops=skipped,
+                                       would_reject=sum(not a["retain"] for a in activity.values()))
     if hybrid:
         result["reader"] = "hybrid"
     if routing != "off":
