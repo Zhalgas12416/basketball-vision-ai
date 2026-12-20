@@ -109,7 +109,8 @@ def load_ball_roi(region, threshold=config.BALL_MIN_CONFIDENCE):
 
 
 def detect_frames(frames, clip_id, *, person_threshold=config.PERSON_MIN_SCORE,
-                  ball_threshold=config.BALL_MIN_CONFIDENCE):
+                  ball_threshold=config.BALL_MIN_CONFIDENCE,
+                  player_views="full", player_height=None):
     """Person proposals include referees or bystanders. IDs are assigned downstream."""
     if not 0 <= person_threshold <= 1 or not 0 <= ball_threshold <= 1:
         raise ValueError("Confidence thresholds must be in [0, 1]")
@@ -118,4 +119,16 @@ def detect_frames(frames, clip_id, *, person_threshold=config.PERSON_MIN_SCORE,
         hits = _infer(net, frame.image, person_threshold, ball_threshold)
         rows = [Observation(clip_id, frame.frame_id, frame.timestamp_s, label, box,
                             "yolox", confidence=score) for label, box, score in hits]
+        if player_views != "full" or player_height is not None:
+            from adapters.multiscale import height_filter, proposals
+            boxes = [[*r.bbox_xyxy, r.confidence] for r in rows if r.label == "player"]
+            if player_views != "full":
+                boxes = proposals(net, np.asarray(frame.image), modes=(player_views,),
+                                  full_boxes=boxes)[player_views]
+            if player_height is not None:
+                boxes = height_filter(boxes, frame.image.height, player_height)
+            rows = [r for r in rows if r.label != "player"]
+            rows.extend(Observation(clip_id, frame.frame_id, frame.timestamp_s, "player",
+                                    b[:4], "yolox", confidence=b[4]) for b in boxes
+                        if b[4] >= person_threshold)
         yield frame, rows

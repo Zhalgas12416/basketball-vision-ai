@@ -40,6 +40,12 @@ def arguments():
     track.add_argument("video", type=Path)
     track.add_argument("landmarks", type=Path)
     track.add_argument("--tracker", choices=("template", "flow", "yolox", "sam"), default="template")
+    track.add_argument("--player-views", choices=("full", "halves", "tiles", "supported"),
+                       default="full", help="Optional overlapping YOLOX person crops")
+    track.add_argument("--player-height", type=float, nargs=2, metavar=("MIN", "MAX"),
+                       help="Optional player height range as fractions of image height")
+    track.add_argument("--rejoin-players", action="store_true",
+                       help="Reconnect unambiguous YOLOX track fragments across short gaps")
     track.add_argument("--person-score", type=float, default=config.PERSON_MIN_SCORE)
     track.add_argument("--player-gap", type=float, default=config.PLAYER_MAX_GAP_S,
                        help="Maximum seconds since a strong player detection for YOLOX or SAM")
@@ -219,11 +225,17 @@ def execute(args, out):
     with ExitStack() as stack:
         frames = stack.enter_context(closing(iter_frames(args.video, spec["timestamp_s"], args.end,
                                                          every=args.every)))
+        if args.tracker != "yolox" and (args.player_views != "full" or args.player_height
+                                         or args.rejoin_players):
+            raise ValueError("Player crop and rejoin options require --tracker yolox")
         if args.tracker == "yolox":
             from adapters.yolox import detect_frames, SHA256
             low = min(args.person_score, config.PERSON_LOW_SCORE)
             settings.update(person_score=args.person_score, person_low_score=low, model_sha256=SHA256)
-            stream = detect_frames(frames, clip, person_threshold=low, ball_threshold=args.ball_threshold)
+            settings.update(player_views=args.player_views, player_height=args.player_height,
+                            rejoin_players=args.rejoin_players)
+            stream = detect_frames(frames, clip, person_threshold=low, ball_threshold=args.ball_threshold,
+                                   player_views=args.player_views, player_height=args.player_height)
         elif args.tracker == "sam":
             from adapters.sam3_local_adapter import PROMPTS, track_sam
             targets = args.sam_targets or list(PROMPTS)
@@ -243,7 +255,10 @@ def execute(args, out):
                                    search_radius=args.radius)
         stack.enter_context(closing(stream))
         if args.tracker in ("yolox", "sam"):
-            from adapters.association import associate_players
+            if args.rejoin_players:
+                from adapters.continuity import associate_players
+            else:
+                from adapters.association import associate_players
             settings["association"] = {"max_gap_s": args.player_gap}
             stream = associate_players(stream, max_gap_s=args.player_gap, person_score=args.person_score,
                                        link_sam=args.tracker == "sam", metrics=settings["association"],
