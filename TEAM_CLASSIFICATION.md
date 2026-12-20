@@ -1,0 +1,61 @@
+# Game-specific team discovery
+
+Run from the project root with the existing Python 3.12 environment. Each output directory must be new.
+
+```powershell
+& .\.venv\Scripts\python.exe team_run.py runs/game_eval/team_frames.csv --labels runs/game_eval/team_labels.csv --out runs/teams_replay --benchmark --render
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -q
+```
+
+For another game provide a CSV with clip_id,frame_id,timestamp_s,image,calibration.
+Images are native RGB sources relative to the manifest. Flag initial representative samples with 1, later frames with 0.
+Use presentation times in seconds, chronological frame numbers and distinct clip IDs for new games.
+Pass --tracks PATH for existing tracker Parquet observations. Otherwise each image requires its .proposals.json tiles cache.
+Labels are optional. Supply clip_id,frame_id,x1,y1,x2,y2,truth and optional subject,visibility,orientation,lighting,blur,uncertainty.
+Keep manifests, labels and all outputs private under runs/. Label teams consistently across the recording.
+No labels are used for prediction. Evaluation matches players first, then known nonplayers, one to one at IoU 0.5.
+
+Without --benchmark only the requested policy runs. Use --baseline for the original retrospective HSV clustering,
+--policy region=skin for skin exclusion, or --policy histogram_BC for histogram distance. The main identification and tracking defaults remain unchanged.
+The opt-in candidate uses adaptive native crops, circular HSV, one median per calibration track and a diagonal Gaussian mixture.
+A is anchored to the darker kit for this clip. This convention cannot infer a club name.
+Relative distance gives a score for A of dB/(dA+dB). Evidence decays using timestamps and expires after gaps.
+Low margins abstain. The active-player gate runs independently before team fitting. Optional refresh requires
+support on both sides and aligns new centres to prevent swaps. Review configs/team_classification.py for settings.
+
+## Local replay findings
+
+52 cached frames across two recordings, 1,003 proposals after association, 118 of 126 later player references matched.
+Prototypes use flagged frames only. Calibration ends at 50 s and 11.867 s. Early replay and calibration outputs
+are retrospective. A single first sample per game gave 107 correct combined versus 108 with full calibration.
+This does not establish a safe minimum initialization time. The legacy method uses the whole clip.
+
+| Policy | Correct / 118 | Wrong | Abstain | Known nonplayers assigned / 84 |
+|---|---:|---:|---:|---:|
+| Legacy fixed names | 23 | 47 | 48 | 35 |
+| Legacy best global swap per clip, evaluation only | 68 | 2 | 48 | 35 |
+| Adaptive candidate | 108 | 6 | 4 | 20 |
+| Skin exclusion with fixed torso | 115 | 2 | 1 | 17 |
+| Histogram with Bhattacharyya distance | 106 | 0 | 12 | 8 |
+
+The candidate got 78/88 on the broadcast and 30/30 on the original. All six wrong calls were B classified as A.
+Raw observations had two short-gap switches and seven errors. Decay reduced these to zero and six.
+Refresh gave no additional correct calls. Removing the active gate gained one correct call while assigning
+all 84 known nonplayers. Eligible clean torso observations fell from 407 ungated to 196 gated. Actual OCR savings are unmeasured.
+The separate manual-box oracle uses reference identities where available and bypasses the gate.
+It got 109/126 versus 49/126 legacy. The sample composition and fitted centres change, so this is no formal ceiling.
+
+Skin exclusion led on correct count. Histogram distance abstained more and admitted fewer nonplayers.
+Validate both on new games before choosing a default. The two alternatives were selected after comparing 39 policies.
+Lighting, players and camera conditions overlap within each temporal split. Partial labels leave many detections unscored.
+The candidate's person bootstrap covers only 76 observations of 16 identified people (93.4%, 95% interval 85.1–100%).
+It cannot estimate uncertainty across games. Scores are uncalibrated (candidate ECE 0.153).
+Synthetic near-identical kits triggered abstention. Hue shift reduced correct calls to 44/64.
+A mascot in team colours still fooled the classifier. Synthetic outcomes do not establish real performance.
+
+The video holds each sampled frame for one second. Diagnostic plots include all phases.
+Use team_metrics.json for later-only results, initialization, synthetic and oracle measurements.
+The comparison frontier uses accuracy, coverage and single-run feature plus classification time without shared preprocessing.
+Timings can vary. The 19.8 s CPU replay including rendering peaked at 317 MiB process RAM.
+No GPU model ran. Mask extraction accepts existing RLE masks but these caches lacked them.
+SAM cost, learned embeddings, unseen games, full-rate continuous video and actual VLM calls remain unvalidated.
