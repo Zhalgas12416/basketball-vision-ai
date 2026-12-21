@@ -195,3 +195,15 @@ The [public basketball COCO export](https://huggingface.co/datasets/koppolusamee
 ```
 
 Player action categories count as players. The evaluator matches YOLOX proposals to independent boxes and applies the frozen role gates, with no motion cue on still frames. It records all misses and leaves unmatched proposals with unknown roles. Images from the same named game are correlated, even across the publisher's assigned partitions.
+
+## Continuous experimental pipeline and identity handoff
+
+Use the locally generated `team-role-calibration-retry.json` from the detector guard and calibration replay as the policy file. The runner uses one CPU full-frame detector pass and one frame-local feature extraction pass. It emits native tracks and a separate team timeline. Existing production commands keep their defaults.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B experimental_pipeline.py $video $policy $results --start 7 --end 12 --calibration-seconds 0.8 --jerseys --render
+```
+
+Use a new result directory. The calibration window is measured from the first selected frame. The exported team labels in that window are calibration evidence. They can use the whole calibration window. The MP4 preview uses a constant frame rate based on the median frame interval. The Parquet files retain the original presentation times.
+
+`tracks.parquet` preserves detector observations and temporary track IDs. `frames.parquet` stores frame indices, presentation times and native dimensions. `team_timeline.parquet` carries team decisions, prototype evidence and abstention reasons on the same track rows. With `--jerseys`, the existing CPU template reader and conflict-aware resolver add jersey evidence, a forward vote result in `live_id`, and the separate retrospective `player_id`. Unknown or unsupported identities retain their temporary track IDs. The selected team labels are preserved when adding identity fields. Read `summary.json` for the vote and conflict audit. The CPU reader targets readable bright digits on dark kits, so low identity coverage is expected on unfamiliar uniforms.

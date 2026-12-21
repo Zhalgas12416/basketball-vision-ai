@@ -95,6 +95,15 @@ def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=N
         role_features, texture = features_for_rows(rows, clips, include_texture=True)
     elif policy["gate"] == "role" or assignment_role_gate is not None:
         role_features = features_for_rows(rows, clips)
+    return apply_prepared_policy(rows, policy, role_model, role_features,
+                                 assignment_role_gate=assignment_role_gate,
+                                 referee_guard=referee_guard, detector_referee_guard=detector_referee_guard,
+                                 texture=texture if detector_referee_guard is not None else None)
+
+
+def apply_prepared_policy(rows, policy, role_model, role_features, *, assignment_role_gate=None,
+                          referee_guard=None, detector_referee_guard=None, texture=None):
+    """Score ordered observations with already extracted native features."""
     scores = None
     if policy["gate"] == "role":
         scores = score_role(role_model, role_features)
