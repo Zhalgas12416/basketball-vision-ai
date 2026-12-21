@@ -25,7 +25,7 @@ from visualization.team_generalization_debug import render
 SPEC = ("adaptive","hsv")
 
 
-def inputs(root,cache,split):
+def frozen_inputs(root, cache, split, specs):
     # Only the requested split and its native PNGs are opened.
     clips = sources(root/f"{split}_frames.csv")
     refs = defaultdict(list)
@@ -40,7 +40,12 @@ def inputs(root,cache,split):
             if obj["identity"] != [BASE,digest(src),SHA256] or digest(p)!=obj["identity"][1]:
                 raise ValueError("Cached detector input mismatch")
             frames[f] = t,p,flag
-    rows,cost = load_rows(clips,[SPEC,("skin","hsv")])
+    rows, cost = load_rows(clips, specs)
+    return clips, refs, rows, cost
+
+
+def inputs(root,cache,split):
+    clips, refs, rows, cost = frozen_inputs(root, cache, split, [SPEC, ("skin", "hsv")])
     start = perf_counter()
     features = features_for_rows(rows,clips)
     role_seconds = perf_counter()-start
