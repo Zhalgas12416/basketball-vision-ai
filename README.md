@@ -507,6 +507,22 @@ visual work, excluding shared decode and feature preparation. Baseline timing
 uses a fresh full-clip FSM run amortized over frames. Export timing includes
 all local visual experiments and excludes benchmark sweeps and video rendering.
 
+## Experimental continuous team and identity pipeline
+
+Run the CPU pipeline on a native video interval with a local, frozen team and
+referee policy. Use a fresh output directory.
+
+```powershell
+& $python experimental_pipeline.py $video $policy $out --start 7 --end 12 --jerseys --bridge-jersey-gaps --jersey-read-spacing 0.06 --guarded-jersey-readers --render
+```
+
+The guarded readers try the light-uniform reader after a dark-reader
+abstention. A single-digit number supported by any dark read requires one
+additional independent vote. The team timeline records `reader_method` when
+the guarded readers are enabled. The preview uses causal `live_id` labels.
+Use `player_id` for the retrospective result. Both stay clip-local.
+The guarded combination was checked on two intervals of one recording.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached

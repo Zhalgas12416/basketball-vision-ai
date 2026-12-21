@@ -42,6 +42,31 @@ class PlayerRecoveryTests(unittest.TestCase):
             _, _, bridged = bridge_short_gaps(rows)
             self.assertEqual(bridged, [])
             self.assertTrue(all(row["player_id"] == row["temp_track_id"] for row in rows))
+    def test_guarded_readers_require_an_extra_vote_for_dark_single_digits(self):
+        for digits, methods, expected in (
+            ("1", ["dark"] * 4, "T"),
+            ("1", ["light"] * 3 + ["dark"], "T"),
+            ("1", ["dark"] * 5, "A#1"),
+            ("4", ["light"] * 4, "A#4"),
+            ("15", ["dark"] * 4, "A#15"),
+        ):
+            with self.subTest(digits=digits, methods=methods):
+                rows = [dict(sample(i, digit=digits), reader_method=method) for i, method in enumerate(methods)]
+                resolve(rows, guarded_readers=True)
+                self.assertEqual(rows[-1]["live_id"], expected)
+                self.assertTrue(all(row["player_id"] == expected for row in rows))
+
+    def test_guarded_bridge_uses_the_same_single_digit_requirement(self):
+        for method, expected in (("dark", "T"), ("light", "A#8")):
+            with self.subTest(method=method):
+                rng = np.random.default_rng(34)
+                rows = [dict(sample(i), reader_method=method) for i in (0, 1, 6, 7)]
+                for row in rows:
+                    row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+                bridge_short_gaps(rows, guarded_readers=True)
+                self.assertTrue(all(row["player_id"] == expected for row in rows))
+                self.assertTrue(all(row["live_id"] == "T" for row in rows))
+
     def test_no_vote_for_repeated_texture(self):
         rows = [sample(i) for i in range(8)]
         for row in rows:

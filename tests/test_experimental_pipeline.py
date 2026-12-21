@@ -56,6 +56,18 @@ class ExperimentalPipelineTest(unittest.TestCase):
         self.assertEqual([r["frame_id"] for r in default_rows if r["number_read"]], [0, 3])
         self.assertEqual([r["frame_id"] for r in dense_rows if r["number_read"]], [0, 2, 3])
 
+    def test_guarded_readers_try_light_only_when_dark_abstains(self):
+        frame = VideoFrame(4, 2., Image.new("RGB", (160, 100)))
+        base = dict(clip_id="clip", frame_id=4, timestamp_s=2., team="A", calibration=False,
+                    box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98)
+        rows = [dict(base, temp_track_id="D1"), dict(base, temp_track_id="D2")]
+        with patch("experimental_pipeline.build_reader") as dark, patch("experimental_pipeline.read_light") as light:
+            dark.return_value.side_effect = [dict(number="15", confidence=.9), dict(number=None, confidence=0.)]
+            light.return_value = ("4", .94, .2)
+            jersey_stage(rows, [frame], guarded_readers=True)
+        light.assert_called_once()
+        self.assertEqual([(r["number_read"], r["reader_method"]) for r in rows], [("15", "dark"), ("4", "light")])
+
     def test_pipeline_rejects_invalid_jersey_spacing_before_io(self):
         paths = [Path("unused")] * 3
         with self.assertRaisesRegex(ValueError, "requires --jerseys"):

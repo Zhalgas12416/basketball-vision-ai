@@ -22,6 +22,7 @@ from adapters.video import iter_frames
 from adapters.yolox import detect_frames
 from configs import config
 from identification.foreground_features import extract as foreground, VARIANTS
+from identification.light_jersey import read_light
 from identification.recovery_identity import bridge_short_gaps, resolve
 from identification.recovery_jersey import build_reader
 from identification.role_classifier import role_features
@@ -70,7 +71,8 @@ def evidence(stream, settings, calibration):
     return rows, np.asarray(role), np.asarray(texture), tracks, timing
 
 
-def jersey_stage(rows, frames, *, bridge_gaps=False, read_spacing=DEFAULT_JERSEY_READ_SPACING):
+def jersey_stage(rows, frames, *, bridge_gaps=False, read_spacing=DEFAULT_JERSEY_READ_SPACING,
+                 guarded_readers=False):
     reader = build_reader()
     grouped = defaultdict(list)
     for row in rows:
@@ -78,6 +80,8 @@ def jersey_stage(rows, frames, *, bridge_gaps=False, read_spacing=DEFAULT_JERSEY
         team = row["team"] if row["team"] in TEAMS and not row["calibration"] else None
         row.update(prior_team=team, prior_id=row["temp_track_id"], provenance="DETECTED",
                    number_read=None, read_score=0.)
+        if guarded_readers:
+            row["reader_method"] = None
     last_read = {}
     calls = 0
     for frame in frames:
@@ -91,16 +95,23 @@ def jersey_stage(rows, frames, *, bridge_gaps=False, read_spacing=DEFAULT_JERSEY
             result = reader(crop)
             calls += 1
             last_read[key] = frame.timestamp_s
-            if result["number"]:
-                row.update(number_read=result["number"], read_score=result["confidence"])
+            number, confidence = result["number"], result["confidence"]
+            method = "dark"
+            if guarded_readers and not number:
+                number, confidence, _ = read_light(crop)
+                method = "light"
+            if number:
+                row.update(number_read=number, read_score=confidence)
+                if guarded_readers:
+                    row["reader_method"] = method
                 sample = cv2.resize(crop[:max(1,len(crop)//2)], (20,24), interpolation=cv2.INTER_AREA)
                 row["signature"] = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).tobytes()
     identity = [dict(row) for row in rows]
     bridges = []
     if bridge_gaps:
-        audit, conflicts, bridges = bridge_short_gaps(identity)
+        audit, conflicts, bridges = bridge_short_gaps(identity, guarded_readers=guarded_readers)
     else:
-        audit, conflicts = resolve(identity)
+        audit, conflicts = resolve(identity, guarded_readers=guarded_readers)
     for row, resolved in zip(rows, identity, strict=True):
         for field in ("live_id", "player_id", "identity_confidence", "vote"):
             row[field] = resolved[field]
@@ -141,9 +152,11 @@ def preview(rows, timing, frames, output):
 
 
 def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False,
-        *, jersey_read_spacing=None):
+        *, jersey_read_spacing=None, guarded_readers=False):
     if bridge_gaps and not jerseys:
         raise ValueError("Gap bridging requires jersey evidence")
+    if guarded_readers and not jerseys:
+        raise ValueError("Guarded jersey readers require --jerseys")
     if jersey_read_spacing is not None:
         if not jerseys:
             raise ValueError("Custom jersey read spacing requires --jerseys")
@@ -170,8 +183,8 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                                    assignment_role_gate=settings["assignment_role_gate"],
                                    detector_referee_guard=settings["detector_referee_guard"], texture=texture)
     linked = perf_counter()
-    identity = (jersey_stage(output, source(), bridge_gaps=bridge_gaps, read_spacing=jersey_read_spacing)
-                if jerseys else None)
+    identity = (jersey_stage(output, source(), bridge_gaps=bridge_gaps, read_spacing=jersey_read_spacing,
+                             guarded_readers=guarded_readers) if jerseys else None)
     identity_time = perf_counter()-linked if jerseys else None
     write_tracks(out/"tracks.parquet", tracks)
     pq.write_table(pa.Table.from_pylist(timing), out/"frames.parquet")
@@ -190,6 +203,8 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                    identity=identity)
     if jerseys and jersey_read_spacing != DEFAULT_JERSEY_READ_SPACING:
         metrics["jersey_read_spacing_seconds"] = jersey_read_spacing
+    if guarded_readers:
+        metrics["guarded_jersey_readers"] = True
     dump(out/"summary.json",metrics)
     if render:
         preview(output,timing,source(),out/"preview.mp4")
@@ -208,7 +223,10 @@ if __name__ == "__main__":
     cli.add_argument("--bridge-jersey-gaps",action="store_true")
     cli.add_argument("--jersey-read-spacing", type=float, metavar="SECONDS",
                      help="minimum time between CPU jersey read attempts per track (default: 0.12)")
+    cli.add_argument("--guarded-jersey-readers", action="store_true",
+                     help="use light-jersey fallback and require an extra vote for single-digit dark reads")
     args=cli.parse_args()
     report = run(args.video, args.policy, args.out, args.start, args.end, args.calibration_seconds,
-                 args.jerseys, args.render, args.bridge_jersey_gaps, jersey_read_spacing=args.jersey_read_spacing)
+                 args.jerseys, args.render, args.bridge_jersey_gaps, jersey_read_spacing=args.jersey_read_spacing,
+                 guarded_readers=args.guarded_jersey_readers)
     print(json.dumps({k:v for k,v in report.items() if k!="identity"},indent=2))

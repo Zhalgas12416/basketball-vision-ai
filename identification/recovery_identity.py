@@ -21,7 +21,7 @@ def contrast(row):
 
 
 def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg.CONTRAST,
-            single_minimum=None, all_windows=False, _joined_tracks=()):
+            single_minimum=None, all_windows=False, _joined_tracks=(), *, guarded_readers=False):
     tracks, lookup, occupied = defaultdict(list),{},set()
     for r in rows:
         pid = r["temp_track_id"]
@@ -63,10 +63,15 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                         reads[digits].append(r)
                 if not votes:
                     continue
-                supported = {
-                    digits for digits, hits in reads.items()
-                    if len(hits) >= (single_minimum if single_minimum and len(digits) == 1 else minimum)
-                }
+                supported = set()
+                for digits, hits in reads.items():
+                    required = minimum
+                    if len(digits) == 1:
+                        required = single_minimum or minimum
+                        if guarded_readers and any(r.get("reader_method") != "light" for r in hits):
+                            required = max(required, minimum + 1)
+                    if len(hits) >= required:
+                        supported.add(digits)
                 if len(supported) > 1:
                     identities.update((team, digits) for digits in supported)
                 winner,value = votes.most_common(1)[0]
@@ -123,9 +128,9 @@ def observed_separately(left, right, other):
     return len(list(split_track(through_gap))) == 1
 
 
-def bridge_short_gaps(rows, *, max_gap=.40):
+def bridge_short_gaps(rows, *, max_gap=.40, guarded_readers=False):
     """Supplement the offline identity result on a uniquely supported same-track gap."""
-    audit, conflicts = resolve(rows)
+    audit, conflicts = resolve(rows, guarded_readers=guarded_readers)
     tracks = defaultdict(list)
     for row in rows:
         key = row["temp_track_id"]
@@ -163,7 +168,7 @@ def bridge_short_gaps(rows, *, max_gap=.40):
     if not joined:
         return audit, conflicts, []
     candidate = [dict(row) for row in rows]
-    _, candidate_conflicts = resolve(candidate, _joined_tracks=joined)
+    _, candidate_conflicts = resolve(candidate, _joined_tracks=joined, guarded_readers=guarded_readers)
     occupied = {(r["frame_id"], r["player_id"].split("-")[0]) for r in rows if "#" in r["player_id"]}
     changes = defaultdict(list)
     for original, amended in zip(rows, candidate, strict=True):
