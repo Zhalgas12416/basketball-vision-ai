@@ -22,6 +22,7 @@ from adapters.video import iter_frames
 from adapters.yolox import detect_frames
 from configs import config
 from identification.foreground_features import extract as foreground, VARIANTS
+from identification.jersey_reentry import reacquire_jerseys
 from identification.light_jersey import read_light
 from identification.recovery_identity import bridge_short_gaps, resolve
 from identification.recovery_jersey import build_reader
@@ -152,9 +153,11 @@ def preview(rows, timing, frames, output):
 
 
 def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False,
-        *, jersey_read_spacing=None, guarded_readers=False):
+        *, jersey_read_spacing=None, guarded_readers=False, jersey_reentry=False):
     if bridge_gaps and not jerseys:
         raise ValueError("Gap bridging requires jersey evidence")
+    if jersey_reentry and not jerseys:
+        raise ValueError("Jersey re-entry requires --jerseys")
     if guarded_readers and not jerseys:
         raise ValueError("Guarded jersey readers require --jerseys")
     if jersey_read_spacing is not None:
@@ -185,6 +188,9 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
     linked = perf_counter()
     identity = (jersey_stage(output, source(), bridge_gaps=bridge_gaps, read_spacing=jersey_read_spacing,
                              guarded_readers=guarded_readers) if jerseys else None)
+    if jersey_reentry:
+        identity["reentries"] = reacquire_jerseys(output, source(), read_spacing=jersey_read_spacing)
+        identity["offline_identified_rows"] = sum("#" in row["player_id"] for row in output)
     identity_time = perf_counter()-linked if jerseys else None
     write_tracks(out/"tracks.parquet", tracks)
     pq.write_table(pa.Table.from_pylist(timing), out/"frames.parquet")
@@ -225,8 +231,10 @@ if __name__ == "__main__":
                      help="minimum time between CPU jersey read attempts per track (default: 0.12)")
     cli.add_argument("--guarded-jersey-readers", action="store_true",
                      help="use light-jersey fallback and require an extra vote for single-digit dark reads")
+    cli.add_argument("--jersey-reentry", action="store_true",
+                     help="reconfirm an earlier two-digit identity on a new track for offline output")
     args=cli.parse_args()
     report = run(args.video, args.policy, args.out, args.start, args.end, args.calibration_seconds,
                  args.jerseys, args.render, args.bridge_jersey_gaps, jersey_read_spacing=args.jersey_read_spacing,
-                 guarded_readers=args.guarded_jersey_readers)
+                 guarded_readers=args.guarded_jersey_readers, jersey_reentry=args.jersey_reentry)
     print(json.dumps({k:v for k,v in report.items() if k!="identity"},indent=2))

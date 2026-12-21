@@ -523,6 +523,13 @@ the guarded readers are enabled. The preview uses causal `live_id` labels.
 Use `player_id` for the retrospective result. Both stay clip-local.
 The guarded combination was checked on two intervals of one recording.
 
+Add `--jersey-reentry` for retrospective re-identification on a longer
+interval, such as `--end 17.1`. A returning track must independently confirm
+the same complete two-digit number, have compatible torso colors, and have
+no competing track claim in the interval. Re-entry is limited to six seconds
+after the last box on the original track. It augments `player_id` and
+preserves `live_id` and the original temporary tracks.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached
