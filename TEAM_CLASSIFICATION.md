@@ -185,3 +185,13 @@ Two annotated frame indices select calibration, using strong detections only. Th
 ### Retrying the full-frame calibration
 
 The SHOT team replay also applies the existing frozen calibration retry to full-frame proposals. It records the first assignment time and requires every original observation and decision to survive in initialized games. The combined diagnostic uses the retry only when full-frame calibration fails. When the original fit succeeds it uses the original decisions plus weak continuations. These are evaluation conditions and do not change the production policy.
+
+## External COCO role check
+
+The [public basketball COCO export](https://huggingface.co/datasets/koppolusameer/basketball-coco-20260416) contains a test split of frame images and a COCO annotation file. Use revision `92dea3042e1ec707be5b0d4f7ac474a2b3142934`. Pass the local test directory containing `_annotations.coco.json` and the original images.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.coco_role_replay $cocoTest $detectorGuard $results
+```
+
+Player action categories count as players. The evaluator matches YOLOX proposals to independent boxes and applies the frozen role gates, with no motion cue on still frames. It records all misses and leaves unmatched proposals with unknown roles. Images from the same named game are correlated, even across the publisher's assigned partitions.
