@@ -63,7 +63,7 @@ def references(labels, first, last):
     return by_frame
 
 
-def run_policy(video, cached, truth, policy):
+def tracked_frames(video, cached, policy, metrics=None):
     def inputs():
         for frame, row in zip(frames(video, cached["first"], cached["last"]), cached["proposals"], strict=True):
             if frame.frame_id != row["frame"] or frame.timestamp_s != row["timestamp_s"]:
@@ -72,11 +72,15 @@ def run_policy(video, cached, truth, policy):
             yield frame, [Observation("clip", frame.frame_id, frame.timestamp_s, "player", p[:4], "yolox",
                                       confidence=p[4]) for p in proposals]
 
+    return associate_players(inputs(), person_score=WEAK if policy == "start_weak" else STRONG,
+                             kit_min_score=STRONG, appearance=True, metrics=metrics)
+
+
+def run_policy(video, cached, truth, policy):
     metrics, frames_out = {}, {}
     tracks = Counter()
     start = perf_counter()
-    for frame, rows in associate_players(inputs(), person_score=WEAK if policy == "start_weak" else STRONG,
-                                        kit_min_score=STRONG, appearance=True, metrics=metrics):
+    for frame, rows in tracked_frames(video, cached, policy, metrics):
         frames_out[frame.frame_id] = [dict(box=r.bbox_xyxy, track=r.temp_track_id, confidence=r.confidence) for r in rows]
         tracks.update(r.temp_track_id for r in rows)
     elapsed = perf_counter() - start

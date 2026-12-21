@@ -171,3 +171,13 @@ The [SHOT dataset card](https://huggingface.co/datasets/muyu111/basketball) docu
 ```
 
 The exporter checks each keyframe against the decoded video and clips boxes that extend beyond the image. The XML labels identify offensive and defensive players on selected frames. They do not identify referees, spectators, or bench personnel. Use the pilot for held-out player retention evidence and treat the number of emitted track IDs as workload evidence.
+
+### Team assignment with SHOT tracking alternatives
+
+Place each verified reference export in a `verified-final` folder inside its SHOT sample directory. Put the frozen full-frame and weak proposal cache at `proposals.json` in the same sample. Pass the parent directory with the cohort's `frozen.json`.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.shot_team_replay $shotCohort $detectorGuard $results
+```
+
+Two annotated frame indices select calibration, using strong detections only. Their labels are excluded from scoring. The replay uses the baseline's per-clip A/B alignment to compare exact gained and lost assignments. It reports both prototypes fitted on each tracker output and prototypes held fixed to the full-frame tracker. The append-only diagnostic keeps every original row and uses the weak continuation replay to score only additional boxes. It is a per-frame evaluation condition. Its track IDs are not a unified timeline.
