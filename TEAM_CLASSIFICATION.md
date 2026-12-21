@@ -80,3 +80,14 @@ YOLOX runs on the native frame through the repository's full-frame adapter. The 
 Selection uses leave-one-game-out scores on the eight development games and full development fits on calibration. A candidate must retain every player accepted by the incumbent in both cohorts with a score margin of 0.02 and reject at least one more referee in calibration. Among eligible candidates, the script ranks calibration rejection first and development rejection second. It records the model and threshold before final replay. Read `changed_rows.json` for each changed proposal and `result.json` for the confusion counts and per-game results.
 
 When the texture forest clears the final player-retention check and removes extra referees, the replay writes an opt-in `guarded_policy.json`. Use it with `team_policy_run.py MANIFEST --policy POLICY --out DIRECTORY`. The forest runs after team prototype fitting and temporal voting. It can withhold a team label using role features and crop texture. Keep the experimental policy file and replay outputs local.
+
+## Off-court role ablation
+
+Use the five local development games to select an independent post-assignment veto for bench, spectator, and other off-court roles. The historical validation and test splits are read only by the replay command. Pair labels and the audit pass use AI visual review. Keep their counts distinct from human-verified labels.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.role_offcourt_select --policy $policy --out $selection
+	& .\.venv\Scripts\python.exe -B -m evaluation.role_offcourt_replay --policy $policy --detector-policy $detectorGuard --frozen "$selection/frozen.json" --out $results
+```
+
+The selector preserves every team-assigned player observation on development, with role scores computed on games excluded from each fit. The replay applies the frozen candidate after the detector-trained referee guard. It records player and nonplayer counts by role, exact changed rows, fixed and aligned team-label losses, and second-pass label agreement. This is an evaluation command. It does not enable the additional veto in the team policy.
