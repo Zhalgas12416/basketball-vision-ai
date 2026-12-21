@@ -103,3 +103,15 @@ Replay the frozen calibration experiment with the previously validated detector 
 ```
 
 The replay exports the opt-in policy, exact changed rows, and per-game counts for both historical splits. Use the exported policy with `team_policy_run.py`. Check the first assignment time in seconds alongside coverage. Four sampled timestamps can span many seconds in a sparse replay. The existing initialization path still uses the flagged calibration observations offline when that fit succeeds.
+
+## Team and role evaluation on the same E-BARD detector boxes
+
+Use the frozen YOLOX feature cache, the two E-BARD archives, and the validated detector referee policy.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_detector_replay $archive $teamCrops "$cache/final.jsonl" $detectorGuard $results
+```
+
+The evaluator verifies each cached native annotation, then sorts by numeric source frame within game. It uses the first two numbered cached frames for team calibration and scores later frames. IDs are local to each frame, and timestamps are ordinal indices. This evaluates frame ordering and team grouping. It cannot measure track continuity or recovery time in seconds.
+
+Publisher team crop labels join to player boxes by RGB similarity and crop dimensions. The join excludes uncertain or duplicate candidates and runs independently of detector and team predictions. A proposal inherits a reference label only through the existing one-to-one detector match. Unmatched proposals retain unknown roles. The report includes publisher-named and game-aligned correctness, missed detections, assigned players, assigned referees, and exact proposal changes for the forest and calibration retry.
