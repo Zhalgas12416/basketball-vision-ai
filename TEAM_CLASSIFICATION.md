@@ -181,3 +181,7 @@ Place each verified reference export in a `verified-final` folder inside its SHO
 ```
 
 Two annotated frame indices select calibration, using strong detections only. Their labels are excluded from scoring. The replay uses the baseline's per-clip A/B alignment to compare exact gained and lost assignments. It reports both prototypes fitted on each tracker output and prototypes held fixed to the full-frame tracker. The append-only diagnostic keeps every original row and uses the weak continuation replay to score only additional boxes. It is a per-frame evaluation condition. Its track IDs are not a unified timeline.
+
+### Retrying the full-frame calibration
+
+The SHOT team replay also applies the existing frozen calibration retry to full-frame proposals. It records the first assignment time and requires every original observation and decision to survive in initialized games. The combined diagnostic uses the retry only when full-frame calibration fails. When the original fit succeeds it uses the original decisions plus weak continuations. These are evaluation conditions and do not change the production policy.

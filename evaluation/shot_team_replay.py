@@ -20,6 +20,7 @@ from identification.robust_team_prototypes import discover
 from identification.role_classifier import role_features, score_role
 from identification.role_forest import forest_score, load_forest
 from identification.role_texture import texture_features
+from identification.team_calibration import classify_with_calibration_retry
 from identification.team_policy import abstain_team_assignments
 from identification.team_prototypes import classify
 from identification.uniform_features import swatch
@@ -56,10 +57,11 @@ def features(video, cached, anchors, mode, cfg, forest):
     return rows, assignment, guard
 
 
-def predictions(inputs, cfg, frozen=None):
+def predictions(inputs, cfg, frozen=None, *, retry=False):
     rows, assignment, guard = inputs
     settings = SETTINGS if frozen is None else dict(SETTINGS, discover_fn=lambda *_: frozen)
-    grouped = classify(rows, **settings)
+    classify_clip = classify_with_calibration_retry if retry else classify
+    grouped = classify_clip(rows, **settings)
     grouped = abstain_team_assignments(rows, grouped, assignment, cfg["assignment_role_gate"]["threshold"])
     return abstain_team_assignments(rows, grouped, guard, cfg["detector_referee_guard"]["threshold"],
                                     score_field="referee_guard_score", reason="referee_guard_abstention")
@@ -133,7 +135,7 @@ def run(public, policy_path, out):
     if cfg["policy"].get("retry_calibration") or "detector_referee_guard" not in cfg:
         raise ValueError("Expected the detector referee guard without calibration retry")
     forest = load_forest(cfg["detector_referee_guard"]["forest"])
-    summaries, changed = {}, {}
+    summaries, changed, timing = {}, {}, {}
     paths = [public / Path(item).name for item in plan["clips"]]
     clip_inputs = {p.name: dict(
         proposals_sha256=digest(p / "proposals.json"),
@@ -145,7 +147,9 @@ def run(public, policy_path, out):
                                   calibration="first two annotated frames, strong proposals only",
                                   scored_conditions=["full", "continue_weak", "start_weak"],
                                   feature=cfg["policy"]["feature"], clip_inputs=clip_inputs,
-                                  protected_diagnostic="Use original decisions and append weak continuations"))
+                                  calibration_retry="unchanged opt-in retry on original full-frame proposals",
+                                  protected_diagnostic="Use original decisions and append weak continuations",
+                                  combined_diagnostic="Retry a failed original fit; otherwise append weak continuations"))
     for item in plan["clips"]:
         game = Path(item).name
         video, cached, anchors, refs = asset(public / game)
@@ -156,17 +160,37 @@ def run(public, policy_path, out):
         flip = stats(base, True)["correct"] > stats(base, False)["correct"]
         summaries[game] = {}
         changed[game] = {}
+        retry = predictions(candidate_inputs["full"], cfg, retry=True)
+        identity = ("frame_id", "timestamp_s", "temp_track_id", "box", "calibration")
+        decision = ("team", "confidence", "p_a", "reason", "prototypes", "evidence", "version")
+        for original, amended in zip(before, retry, strict=True):
+            if any(original[k] != amended[k] for k in identity):
+                raise ValueError("Retry changed an original track observation")
+            if fixed_fit[0] is not None or amended["prototypes"] is None:
+                if any(original[k] != amended[k] for k in decision):
+                    raise ValueError("Retry altered an initialized game or rewrote earlier decisions")
+        timing[game] = dict(
+            final_anchor=anchors[-1],
+            original_first_assignment=next((r["frame_id"] for r in before if r["team"] in TEAMS), None),
+            retry_first_assignment=next((r["frame_id"] for r in retry if r["team"] in TEAMS), None),
+            retry_first_assignment_s=next((r["timestamp_s"] for r in retry if r["team"] in TEAMS), None),
+        )
         conditions = [(mode, fit) for mode in POLICIES for fit in ("refit", "frozen_full")]
-        conditions.append(("continue_weak", "unchanged_originals"))
+        conditions.extend((("continue_weak", "unchanged_originals"), ("full", "retry"),
+                           ("continue_weak", "protected_or_retry")))
         for mode, fit in conditions:
-            selected = predictions(candidate_inputs[mode], cfg, fixed_fit if fit != "refit" else None)
-            if fit == "unchanged_originals":
-                selected = with_unchanged_originals(before, selected)
+            if fit == "retry" or (fit == "protected_or_retry" and fixed_fit[0] is None):
+                selected = retry
+            else:
+                locked = fixed_fit if fit != "refit" else None
+                selected = predictions(candidate_inputs[mode], cfg, locked)
+                if fit in ("unchanged_originals", "protected_or_retry"):
+                    selected = with_unchanged_originals(before, selected)
             paired = evaluate(selected, refs)
             if set(base) != set(paired) or any(base[key]["reference_box"] != paired[key]["reference_box"] for key in base):
                 raise ValueError("Comparison changed the independently labeled observations")
             key = f"{mode}_{fit}"
-            if mode == "full" and paired != base:
+            if mode == "full" and (fit != "retry" or fixed_fit[0] is not None) and paired != base:
                 raise ValueError("Fixed original prototypes did not reproduce the full detector policy")
             report = dict(stats(paired, flip), own_aligned=max(stats(paired, True)["correct"], stats(paired, False)["correct"]),
                           initialized=any(r["prototypes"] is not None for r in selected))
@@ -177,7 +201,7 @@ def run(public, policy_path, out):
                                   for (frame, subject), row in sorted(base.items()) if row != paired[frame, subject]]
     totals = {key: dict(sum((Counter(game[key]) for game in summaries.values()), Counter()))
               for key in next(iter(summaries.values()))}
-    dump(out / "results.json", dict(frozen_sha256=digest(out / "frozen.json"), total=totals, per_clip=summaries))
+    dump(out / "results.json", dict(frozen_sha256=digest(out / "frozen.json"), total=totals, per_clip=summaries, initialization=timing))
     dump(out / "changed_rows.json", changed)
     print(totals, flush=True)
 
