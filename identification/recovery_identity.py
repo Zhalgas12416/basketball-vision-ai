@@ -1,5 +1,6 @@
 """Timestamp-spaced evidence for unresolved tracks, preserving prior jersey decisions."""
 from collections import Counter, defaultdict
+from itertools import combinations
 import numpy as np
 
 from adapters.base_tracker import Observation
@@ -41,6 +42,7 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
         for group in groups:
             history,accepted = [],[]
             prior = set()
+            full_reads = defaultdict(list)
             identities = set()
             for item in group:
                 t = item.timestamp_s
@@ -54,6 +56,8 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                     history.append(row)
                     prior.add(number)
                     row["vote"] = True
+                    if guarded_readers and len(number) == 2:
+                        full_reads[team, number].append(row)
                 votes = Counter()
                 reads = defaultdict(list)
                 for r in history:
@@ -83,8 +87,16 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                         hits = reads[winner]
                         row["live_id"] = f"{team}#{winner}"
                         accepted.append((team,winner,hits[0]["frame_id"],hits[-1]["frame_id"],share))
+            partial_conflicts = set()
             if len(identities)==1:
                 team,number,first,last,share = accepted[-1]
+                if len(number) == 1:
+                    partial_conflicts = {
+                        (observed_team, digits) for (observed_team, digits), hits in full_reads.items()
+                        if observed_team == team and number in digits
+                        and any(independent(a, b) for a, b in combinations(hits, 2))
+                    }
+            if len(identities)==1 and not partial_conflicts:
                 anchors = {(first, last)}
                 if all_windows:
                     anchors.update((a[2], a[3]) for a in accepted)
@@ -95,9 +107,10 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                     shares[x.frame_id,pid] = share
                 segments.append(Segment(support,team,number,first,last))
             audit.append(dict(temp_track_id=pid,first=group[0].frame_id,last=group[-1].frame_id,
-                              evidence="conflict" if len(identities)>1 else
+                              evidence="partial_number_conflict" if partial_conflicts else
+                              "conflict" if len(identities)>1 else
                               "supported" if identities else "abstain",
-                              candidates=sorted(f"{k}#{n}" for k,n in identities)))
+                              candidates=sorted(f"{k}#{n}" for k,n in identities | partial_conflicts)))
     mapping,conflicts = stitch(segments,tracks)
     simultaneous = Counter((r["frame_id"],r["live_id"].split("-")[0]) for r in rows)
     for key,r in lookup.items():

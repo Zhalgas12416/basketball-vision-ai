@@ -518,7 +518,9 @@ referee policy. Use a fresh output directory.
 
 The guarded readers try the light-uniform reader after a dark-reader
 abstention. A single-digit number supported by any dark read requires one
-additional independent vote. The team timeline records `reader_method` when
+additional independent vote. Two independent reads of a longer number can
+invalidate a partial single-digit identity in the retrospective timeline.
+The team timeline records `reader_method` when
 the guarded readers are enabled. The preview uses causal `live_id` labels.
 Use `player_id` for the retrospective result. Both stay clip-local.
 The guarded combination was checked on two intervals of one recording.

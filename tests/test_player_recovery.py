@@ -67,6 +67,21 @@ class PlayerRecoveryTests(unittest.TestCase):
                 self.assertTrue(all(row["player_id"] == expected for row in rows))
                 self.assertTrue(all(row["live_id"] == "T" for row in rows))
 
+    def test_guarded_offline_identity_withholds_a_single_digit_after_repeated_full_reads(self):
+        for pair, count, veto in (("11", 2, True), ("11", 1, False), ("12", 0, False), ("34", 2, False)):
+            with self.subTest(pair=pair, count=count):
+                rng = np.random.default_rng(47)
+                rows = [dict(sample(i, digit="1" if i < 5 else pair if i < 5 + count else None),
+                             reader_method="light") for i in range(8)]
+                for row in rows:
+                    row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+                original = [dict(row) for row in rows]
+                resolve(original)
+                audit, _ = resolve(rows, guarded_readers=True)
+                self.assertEqual([r["live_id"] for r in rows], [r["live_id"] for r in original])
+                self.assertEqual([r["player_id"] for r in rows], ["T" if veto else "A#1"] * 8)
+                self.assertEqual(audit[0]["evidence"], "partial_number_conflict" if veto else "supported")
+
     def test_no_vote_for_repeated_texture(self):
         rows = [sample(i) for i in range(8)]
         for row in rows:
