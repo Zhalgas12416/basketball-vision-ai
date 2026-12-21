@@ -159,3 +159,15 @@ Use the original quality replay and its original identity mapping for the track-
 ```
 
 The referee intervals label observations on the original tracks. They do not count referees missing from the tracker. The experiment measures role eligibility on a continuous historical recording and leaves team and identity decisions out of the replay.
+
+### Public SHOT player retention pilot
+
+The [SHOT dataset card](https://huggingface.co/datasets/muyu111/basketball) documents the video, keyframe, and XML layout. Use the pinned dataset revision recorded in the cohort manifest. Download each selected MP4 and its `keyframes` and `labels` folders. Verify the keyframes before scoring.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.shot_keyframe_labels $sample $verified
+	& .\.venv\Scripts\python.exe -B -m evaluation.continuous_detector_replay cache $video 0 $lastFrame $proposals
+	& .\.venv\Scripts\python.exe -B -m evaluation.continuous_detector_replay replay $video $proposals "$verified/references.csv" $results
+```
+
+The exporter checks each keyframe against the decoded video and clips boxes that extend beyond the image. The XML labels identify offensive and defensive players on selected frames. They do not identify referees, spectators, or bench personnel. Use the pilot for held-out player retention evidence and treat the number of emitted track IDs as workload evidence.
