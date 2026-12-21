@@ -40,6 +40,7 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
         for group in split_track(obs):
             history,accepted = [],[]
             prior = set()
+            identities = set()
             for item in group:
                 t = item.timestamp_s
                 row = lookup[item.frame_id,pid]
@@ -53,20 +54,29 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
                     prior.add(number)
                     row["vote"] = True
                 votes = Counter()
+                reads = defaultdict(list)
                 for r in history:
                     if team==r["team"]:
-                        votes[r["number_read"]] += r["read_score"] if weighted else 1.
+                        digits = r["number_read"]
+                        votes[digits] += r["read_score"] if weighted else 1.
+                        reads[digits].append(r)
                 if not votes:
                     continue
+                supported = {
+                    digits for digits, hits in reads.items()
+                    if len(hits) >= (single_minimum if single_minimum and len(digits) == 1 else minimum)
+                }
+                if len(supported) > 1:
+                    identities.update((team, digits) for digits in supported)
                 winner,value = votes.most_common(1)[0]
                 share = value/sum(votes.values())
-                hits = [r for r in history if r["number_read"]==winner and r["team"]==team]
-                required = single_minimum if single_minimum and len(winner)==1 else minimum
-                if (len(hits)>=required and share>=cfg.MIN_SHARE and
+                if (winner in supported and share>=cfg.MIN_SHARE and
                         not any(winner in alt and winner!=alt for alt in prior)):
-                    row["live_id"] = f"{team}#{winner}"
-                    accepted.append((team,winner,hits[0]["frame_id"],hits[-1]["frame_id"],share))
-            identities = {a[:2] for a in accepted}
+                    identities.add((team, winner))
+                    if len(identities) == 1:
+                        hits = reads[winner]
+                        row["live_id"] = f"{team}#{winner}"
+                        accepted.append((team,winner,hits[0]["frame_id"],hits[-1]["frame_id"],share))
             if len(identities)==1:
                 team,number,first,last,share = accepted[-1]
                 anchors = {(first, last)}

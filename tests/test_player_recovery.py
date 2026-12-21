@@ -34,6 +34,40 @@ class PlayerRecoveryTests(unittest.TestCase):
         self.assertEqual(rows[-1]["live_id"],"A#8")
         self.assertTrue(all(r["player_id"]=="A#8" for r in rows))
 
+    def test_independent_contradiction_withholds_identity_until_motion_split(self):
+        rng = np.random.default_rng(7)
+        rows = [sample(i, digit="8" if i < 10 else "7") for i in range(18)]
+        for i, row in enumerate(rows):
+            row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+            row["read_score"] = .98 if i < 10 else .86
+            if i >= 14:
+                row.update(x1=200, x2=230)
+
+        audit, _ = resolve(rows)
+
+        self.assertTrue(all(r["vote"] for r in rows))
+        self.assertEqual(rows[12]["live_id"], "A#8")
+        self.assertEqual(rows[13]["live_id"], "T")
+        self.assertTrue(all(r["player_id"] == "T" for r in rows[:14]))
+        self.assertEqual(audit[0]["evidence"], "conflict")
+        self.assertEqual(audit[0]["candidates"], ["A#7", "A#8"])
+        self.assertEqual(rows[-1]["live_id"], "A#7")
+        self.assertTrue(all(r["player_id"] == "A#7" for r in rows[14:]))
+
+    def test_conflicting_confirmation_after_old_reads_expire_cannot_flip_live_id(self):
+        rng = np.random.default_rng(8)
+        rows = [sample(i, digit="8" if i < 4 else "7" if i >= 30 else None)
+                for i in range(34)]
+        for row in rows:
+            row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+
+        audit, _ = resolve(rows)
+
+        self.assertEqual(rows[3]["live_id"], "A#8")
+        self.assertTrue(all(r["live_id"] == "T" for r in rows[30:]))
+        self.assertTrue(all(r["player_id"] == "T" for r in rows))
+        self.assertEqual(audit[0]["candidates"], ["A#7", "A#8"])
+
     def test_simultaneous_claims_withheld(self):
         rows = [sample(i,k) for i in range(5) for k in ("X","Y")]
         resolve(rows)
