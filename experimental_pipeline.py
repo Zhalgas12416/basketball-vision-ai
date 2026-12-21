@@ -21,7 +21,7 @@ from adapters.video import iter_frames
 from adapters.yolox import detect_frames
 from configs import config
 from identification.foreground_features import extract as foreground, VARIANTS
-from identification.recovery_identity import resolve
+from identification.recovery_identity import bridge_short_gaps, resolve
 from identification.recovery_jersey import build_reader
 from identification.role_classifier import role_features
 from identification.role_texture import texture_features
@@ -68,7 +68,7 @@ def evidence(stream, settings, calibration):
     return rows, np.asarray(role), np.asarray(texture), tracks, timing
 
 
-def jersey_stage(rows, frames):
+def jersey_stage(rows, frames, *, bridge_gaps=False):
     reader = build_reader()
     grouped = defaultdict(list)
     for row in rows:
@@ -94,7 +94,11 @@ def jersey_stage(rows, frames):
                 sample = cv2.resize(crop[:max(1,len(crop)//2)], (20,24), interpolation=cv2.INTER_AREA)
                 row["signature"] = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).tobytes()
     identity = [dict(row) for row in rows]
-    audit, conflicts = resolve(identity)
+    bridges = []
+    if bridge_gaps:
+        audit, conflicts, bridges = bridge_short_gaps(identity)
+    else:
+        audit, conflicts = resolve(identity)
     for row, resolved in zip(rows, identity, strict=True):
         for field in ("live_id", "player_id", "identity_confidence", "vote"):
             row[field] = resolved[field]
@@ -102,7 +106,7 @@ def jersey_stage(rows, frames):
     return dict(reader_calls=calls, reads=sum(bool(r["number_read"]) for r in rows),
                 live_identified_rows=sum("#" in r["live_id"] for r in rows),
                 offline_identified_rows=sum("#" in r["player_id"] for r in rows),
-                track_segments=audit, conflicts=conflicts)
+                track_segments=audit, conflicts=conflicts, bridges=bridges)
 
 
 def preview(rows, timing, frames, output):
@@ -134,7 +138,9 @@ def preview(rows, timing, frames, output):
         writer.release()
 
 
-def run(video, policy, out, start, end, calibration, jerseys=False, render=False):
+def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False):
+    if bridge_gaps and not jerseys:
+        raise ValueError("Gap bridging requires jersey evidence")
     if not 0 < calibration < end-start:
         raise ValueError("Calibration must be shorter than the selected interval")
     cv2.setNumThreads(4)
@@ -154,7 +160,7 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                                    assignment_role_gate=settings["assignment_role_gate"],
                                    detector_referee_guard=settings["detector_referee_guard"], texture=texture)
     linked = perf_counter()
-    identity = jersey_stage(output, source()) if jerseys else None
+    identity = jersey_stage(output, source(), bridge_gaps=bridge_gaps) if jerseys else None
     identity_time = perf_counter()-linked if jerseys else None
     write_tracks(out/"tracks.parquet", tracks)
     pq.write_table(pa.Table.from_pylist(timing), out/"frames.parquet")
@@ -186,6 +192,7 @@ if __name__ == "__main__":
     cli.add_argument("--calibration-seconds",type=float,default=.8)
     cli.add_argument("--jerseys",action="store_true")
     cli.add_argument("--render",action="store_true")
+    cli.add_argument("--bridge-jersey-gaps",action="store_true")
     args=cli.parse_args()
-    report=run(args.video,args.policy,args.out,args.start,args.end,args.calibration_seconds,args.jerseys,args.render)
+    report=run(args.video,args.policy,args.out,args.start,args.end,args.calibration_seconds,args.jerseys,args.render,args.bridge_jersey_gaps)
     print(json.dumps({k:v for k,v in report.items() if k!="identity"},indent=2))

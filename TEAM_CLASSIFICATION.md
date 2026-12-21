@@ -207,3 +207,9 @@ Use the locally generated `team-role-calibration-retry.json` from the detector g
 Use a new result directory. The calibration window is measured from the first selected frame. The exported team labels in that window are calibration evidence. They can use the whole calibration window. The MP4 preview uses a constant frame rate based on the median frame interval. The Parquet files retain the original presentation times.
 
 `tracks.parquet` preserves detector observations and temporary track IDs. `frames.parquet` stores frame indices, presentation times and native dimensions. `team_timeline.parquet` carries team decisions, prototype evidence and abstention reasons on the same track rows. With `--jerseys`, the existing CPU template reader and conflict-aware resolver add jersey evidence, a forward vote result in `live_id`, and the separate retrospective `player_id`. Unknown or unsupported identities retain their temporary track IDs. The selected team labels are preserved when adding identity fields. Read `summary.json` for the vote and conflict audit. The CPU reader targets readable bright digits on dark kits, so low identity coverage is expected on unfamiliar uniforms.
+
+### Offline jersey votes across a short gap
+
+Add `--jerseys --bridge-jersey-gaps` to the experimental pipeline to test the offline vote bridge. Two fragments must share a temporary track ID, agree on independently sampled jersey reads and team evidence, and satisfy the existing motion gate. A plausible competing track blocks the join unless both fragments are observed separately from it and it stays continuous through the gap. The resolver retains its normal vote minimum. The bridge only supplements unresolved offline identities on rows with a matching assigned team. Every original live identity stays intact.
+
+This option is experimental. The existing short local case tests one 0.25-second gap. It does not establish cross-game identity accuracy or safe recovery at longer gaps.

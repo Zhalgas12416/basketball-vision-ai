@@ -4,7 +4,7 @@ import numpy as np
 
 from adapters.player_recovery import recover
 from adapters.player_proposals import person_boxes, suppress
-from identification.recovery_identity import resolve
+from identification.recovery_identity import bridge_short_gaps, resolve
 
 
 def sample(i, pid="T", digit="8"):
@@ -18,6 +18,30 @@ def sample(i, pid="T", digit="8"):
 
 
 class PlayerRecoveryTests(unittest.TestCase):
+    def test_offline_bridge_combines_independent_votes_without_rewriting_live_ids(self):
+        rng = np.random.default_rng(34)
+        rows = [sample(i) for i in (0, 1, 2, 6, 7, 8)]
+        for row in rows:
+            row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+        baseline = [dict(row) for row in rows]
+        resolve(baseline)
+        _, _, bridged = bridge_short_gaps(rows)
+        self.assertEqual(bridged, [{"temp_track_id": "T", "offline_rows_added": 6}])
+        self.assertEqual([row["live_id"] for row in rows], [row["live_id"] for row in baseline])
+        self.assertTrue(all(row["player_id"] == "A#8" for row in rows))
+
+    def test_offline_bridge_withholds_conflicts_and_competing_tracks(self):
+        for competitor in (False, True):
+            rng = np.random.default_rng(34)
+            rows = [sample(i, digit="8" if competitor or i < 6 else "7") for i in (0, 1, 2, 6, 7, 8)]
+            if competitor:
+                rows.append(sample(4, pid="R", digit=None))
+                rows.sort(key=lambda row: row["frame_id"])
+            for row in rows:
+                row["signature"] = rng.integers(0, 256, (24, 20), dtype=np.uint8).tobytes()
+            _, _, bridged = bridge_short_gaps(rows)
+            self.assertEqual(bridged, [])
+            self.assertTrue(all(row["player_id"] == row["temp_track_id"] for row in rows))
     def test_no_vote_for_repeated_texture(self):
         rows = [sample(i) for i in range(8)]
         for row in rows:

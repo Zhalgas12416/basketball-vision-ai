@@ -3,9 +3,9 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from adapters.base_tracker import Observation
-from adapters.player_recovery import box
+from adapters.player_recovery import box, iou
 from configs import player_recovery as cfg
-from identification.track_stitcher import Segment, split_track, stitch
+from identification.track_stitcher import Segment, plausible, split_track, stitch
 
 
 def independent(a,b):
@@ -21,7 +21,7 @@ def contrast(row):
 
 
 def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg.CONTRAST,
-            single_minimum=None, all_windows=False):
+            single_minimum=None, all_windows=False, _joined_tracks=()):
     tracks, lookup, occupied = defaultdict(list),{},set()
     for r in rows:
         pid = r["temp_track_id"]
@@ -37,7 +37,8 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
         lookup[fid,pid] = r
     segments,audit,shares = [],[],{}
     for pid,obs in tracks.items():
-        for group in split_track(obs):
+        groups = [obs] if pid in _joined_tracks else split_track(obs)
+        for group in groups:
             history,accepted = [],[]
             prior = set()
             identities = set()
@@ -102,3 +103,82 @@ def resolve(rows, minimum=cfg.MIN_VOTES, weighted=True, distinct=True, floor=cfg
             r["team"] = mapping[key].split("#")[0]
             r["identity_confidence"] = shares[key]
     return audit,conflicts
+
+
+def observed_separately(left, right, other):
+    """Confirm that a competing track was a different visible person on both sides."""
+    by_frame = {r.frame_id: r for r in other}
+    witnesses = []
+    for side, edge in ((left, left[-1]), (right, right[0])):
+        overlaps = [
+            by_frame[r.frame_id] for r in side if r.frame_id in by_frame
+            and abs(r.timestamp_s - edge.timestamp_s) <= .12
+            and iou(r.bbox_xyxy, by_frame[r.frame_id].bbox_xyxy) <= .25
+        ]
+        if len(overlaps) < 2:
+            return False
+        witnesses.append(overlaps)
+    bounds = witnesses[0][-1].frame_id, witnesses[1][0].frame_id
+    through_gap = [r for r in other if bounds[0] <= r.frame_id <= bounds[1]]
+    return len(list(split_track(through_gap))) == 1
+
+
+def bridge_short_gaps(rows, *, max_gap=.40):
+    """Supplement the offline identity result on a uniquely supported same-track gap."""
+    audit, conflicts = resolve(rows)
+    tracks = defaultdict(list)
+    for row in rows:
+        key = row["temp_track_id"]
+        tracks[key].append(Observation(row["clip_id"], row["frame_id"], row["timestamp_s"],
+                                       "player", box(row), "manual", temp_track_id=key))
+    lookup = {(r["temp_track_id"], r["frame_id"]): r for r in rows}
+    joined = set()
+    for key, track in tracks.items():
+        fragments = list(split_track(track))
+        if len(fragments) != 2 or any("#" in lookup[key, r.frame_id]["player_id"] for r in track):
+            continue
+        left, right = fragments
+        a, b = left[-1], right[0]
+        if b.timestamp_s - a.timestamp_s > max_gap or not plausible(left, right):
+            continue
+        items = [[lookup[key, r.frame_id] for r in fragment] for fragment in fragments]
+        reads = [{(r["team"], r["number_read"]) for r in group if r["vote"]} for group in items]
+        if len(reads[0]) != 1 or reads[0] != reads[1] or any(sum(r["vote"] for r in g) < 2 for g in items):
+            continue
+        team, number = next(iter(reads[0]))
+        if any(r["team"] not in (None, team) or r["number_read"] not in (None, "", number)
+               for group in items for r in group):
+            continue
+        competitor = any(
+            a.timestamp_s < r.timestamp_s < b.timestamp_s
+            and lookup[other, r.frame_id]["team"] in (None, team)
+            and plausible(left, [r]) and plausible([r], right)
+            for other, observations in tracks.items()
+            if other != key and not observed_separately(left, right, observations)
+            for r in observations
+        )
+        if not competitor:
+            joined.add(key)
+
+    if not joined:
+        return audit, conflicts, []
+    candidate = [dict(row) for row in rows]
+    _, candidate_conflicts = resolve(candidate, _joined_tracks=joined)
+    occupied = {(r["frame_id"], r["player_id"].split("-")[0]) for r in rows if "#" in r["player_id"]}
+    changes = defaultdict(list)
+    for original, amended in zip(rows, candidate, strict=True):
+        identity = amended["player_id"]
+        if (original["temp_track_id"] in joined and "#" in identity
+                and original["prior_team"] == identity.split("#", 1)[0]):
+            changes[original["temp_track_id"]].append((original, amended))
+    applied = []
+    for key, pairs in sorted(changes.items()):
+        claims = {(new["frame_id"], new["player_id"].split("-")[0]) for _, new in pairs}
+        if len(claims) != len(pairs) or claims & occupied:
+            continue
+        occupied.update(claims)
+        applied.append(dict(temp_track_id=key, offline_rows_added=len(pairs)))
+        for original, amended in pairs:
+            original["player_id"] = amended["player_id"]
+            original["identity_confidence"] = amended["identity_confidence"]
+    return audit, max(conflicts, candidate_conflicts), applied
