@@ -138,3 +138,14 @@ Use `--mode lower_score` with `choose` to freeze the competing full-frame result
 ```
 
 Selection requires a positive correct-assignment gain on calibration. Across development and calibration it protects each matched and assigned player observation and each correct player assignment, and allows zero new referee team labels. The replay reports raw detector matches separately from new team labels. Labels on unmatched proposals have unknown roles. This experiment evaluates supplemental detections offline and does not change runtime detection settings.
+
+## Weak detector boxes on continuous footage
+
+Use the annotated local interval to compare full-frame detections, weak boxes allowed only to continue existing track IDs, and weak boxes allowed to start tracks. All conditions use the same cached forward pass, native coordinates, and video presentation times.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.continuous_detector_replay cache $video 580 710 $proposals
+	& .\.venv\Scripts\python.exe -B -m evaluation.continuous_detector_replay replay $video $proposals data/annotations/recovery_people.csv $results
+```
+
+The replay records observation matches, changes in track ID across matched observations, track IDs shared by labeled subjects, and the number of tracks emitted. Values are for the annotated players in the requested interval. The references do not cover every visible person, so the number of unmatched tracks cannot establish false-positive or referee-rejection rates.
