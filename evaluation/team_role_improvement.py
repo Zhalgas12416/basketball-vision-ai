@@ -29,7 +29,7 @@ def frozen_inputs(root, cache, split, specs):
     # Only the requested split and its native PNGs are opened.
     clips = sources(root/f"{split}_frames.csv")
     refs = defaultdict(list)
-    for i in range(2,5):
+    for i in ((1,) if split == "test" else range(2, 5)):
         for (c,f),rs in reference(root/"annotations"/f"pair{i}.csv").items():
             if c in clips:
                 refs[c,f].extend(rs)

@@ -91,3 +91,15 @@ Use the five local development games to select an independent post-assignment ve
 ```
 
 The selector preserves every team-assigned player observation on development, with role scores computed on games excluded from each fit. The replay applies the frozen candidate after the detector-trained referee guard. It records player and nonplayer counts by role, exact changed rows, fixed and aligned team-label losses, and second-pass label agreement. This is an evaluation command. It does not enable the additional veto in the team policy.
+
+## Delayed team calibration
+
+Set `retry_calibration` to `true` in the policy object to opt in on a role-gated `supported_pair` policy. The retry only runs when the original fit fails. It checks at most four later frame timestamps using the same role eligibility rule and one median per track. It requires sufficiently separated prototypes with at least two supporting tracks for each prototype in a common frame. It preserves the output through the fitting frame and initializes fresh temporal team evidence on later frames.
+
+Replay the frozen calibration experiment with the previously validated detector referee guard. Use the local frozen selection JSON and a new output directory.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_calibration_retry --policy $detectorGuard --frozen $frozenCalibration --out $results
+```
+
+The replay exports the opt-in policy, exact changed rows, and per-game counts for both historical splits. Use the exported policy with `team_policy_run.py`. Check the first assignment time in seconds alongside coverage. Four sampled timestamps can span many seconds in a sparse replay. The existing initialization path still uses the flagged calibration observations offline when that fit succeeds.

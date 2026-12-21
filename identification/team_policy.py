@@ -7,6 +7,7 @@ from configs.team_classification import CANDIDATE
 from identification.foreground_features import VARIANTS, extract
 from identification.role_classifier import features_for_rows, score_role
 from identification.role_forest import forest_score, load_forest
+from identification.team_calibration import classify_with_calibration_retry
 from identification.robust_team_prototypes import METHODS, discover as supported
 from identification.team_prototypes import classify
 
@@ -24,6 +25,10 @@ def predict_rows(rows, policy, role_scores=None):
         role_scores=np.asarray(role_scores,float)
         if role_scores.shape!=(len(rows),) or not np.isfinite(role_scores).all() or (role_scores<0).any() or (role_scores>1).any():
             raise ValueError("Expected one valid role score per observation")
+    retry = policy.get("retry_calibration", False)
+    if retry and (method != "supported_pair" or gate != "role"):
+        raise ValueError("Calibration retry requires the role-gated supported-pair policy")
+    predict_clip = classify_with_calibration_retry if retry else classify
     groups=defaultdict(list)
     for i,row in enumerate(rows):
         v=row["vectors"][feature,"hsv"]
@@ -37,7 +42,7 @@ def predict_rows(rows, policy, role_scores=None):
         kw=dict(CANDIDATE,method=method)
         if method in METHODS:
             kw["discover_fn"]=supported
-        out.extend(classify(g,**kw))
+        out.extend(predict_clip(g,**kw))
     return out
 
 
