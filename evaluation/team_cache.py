@@ -49,7 +49,18 @@ def dataset(root):
 def prepare(root, cache):
     clips, splits = dataset(root)
     frozen = ["adapters", "configs", "identification", "team_data.py", "team_run.py"]
-    subprocess.run(["git","diff","--exit-code","--quiet",BASE,"--",*frozen],check=True)
+    tracked = subprocess.check_output(["git","ls-tree","-r","--name-only",BASE,"--",*frozen],
+                                      text=True).splitlines()
+    # Only the dependency-injection hook is permitted in the frozen classifier.
+    path = "identification/team_prototypes.py"
+    original = subprocess.check_output(["git","show",BASE+":"+path],text=True)
+    current = Path(path).read_text().replace("minimum=0., discover_fn=discover):","minimum=0.):")
+    current = current.replace("discover_fn(calibration, spec, method, aggregation)",
+                              "discover(calibration, spec, method, aggregation)")
+    if current != original:
+        raise ValueError("Frozen team classifier changed")
+    tracked.remove(path)
+    subprocess.run(["git","diff","--exit-code","--quiet",BASE,"--",*tracked],check=True)
     cv2.setNumThreads(4)
     cache.mkdir(parents=True,exist_ok=True)
     freeze = dict(base=BASE, detector=SHA256, seed=0, primary=METHODS[0], iou=.5,

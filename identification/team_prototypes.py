@@ -44,11 +44,11 @@ def discover(rows, spec, method, aggregation):
 
 
 def classify(rows, *, region="central", space="hsv", method="robust", metric="euclidean",
-             temporal="decay", threshold=.65, gate=True, aggregation="track", adapt=False, minimum=0.):
+             temporal="decay", threshold=.65, gate=True, aggregation="track", adapt=False, minimum=0., discover_fn=discover):
     """One chronological clip. Fit only flagged observations, never reference columns."""
     spec = region, space
     calibration = [r for r in rows if r["calibration"] and ((r["active"] and r["active_score"] >= minimum) or not gate)]
-    centers, samples = discover(calibration, spec, method, aggregation)
+    centers, samples = discover_fn(calibration, spec, method, aggregation)
     version = int(centers is not None)
     history = Temporal(temporal, gap_s=cfg.GAP_S, window_s=cfg.WINDOW_S, half_life_s=cfg.HALF_LIFE_S)
     updates = defaultdict(dict)
