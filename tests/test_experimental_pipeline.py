@@ -1,3 +1,4 @@
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -5,7 +6,7 @@ from PIL import Image
 
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
-from experimental_pipeline import evidence, jersey_stage
+from experimental_pipeline import evidence, jersey_stage, run
 
 
 class ExperimentalPipelineTest(unittest.TestCase):
@@ -39,3 +40,27 @@ class ExperimentalPipelineTest(unittest.TestCase):
         self.assertEqual(result["reader_calls"], 0)
         self.assertEqual([r["team"] for r in rows], ["AMBIGUOUS", "A"])
         self.assertEqual([r["player_id"] for r in rows], ["D1", "D2"])
+
+    def test_jersey_spacing_controls_attempts_on_native_timestamps(self):
+        image = Image.new("RGB", (80, 100))
+        frames = [VideoFrame(i, t, image) for i, t in enumerate((2., 2.03, 2.07, 2.14, 2.19))]
+        rows = [dict(clip_id="clip", frame_id=f.frame_id, timestamp_s=f.timestamp_s,
+                     box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98,
+                     team="A", temp_track_id="D1", calibration=False) for f in frames]
+        with patch("experimental_pipeline.build_reader") as build:
+            build.return_value.return_value = dict(number="15", confidence=.95)
+            default_rows = [dict(row) for row in rows]
+            dense_rows = [dict(row) for row in rows]
+            jersey_stage(default_rows, frames)
+            jersey_stage(dense_rows, frames, read_spacing=.06)
+        self.assertEqual([r["frame_id"] for r in default_rows if r["number_read"]], [0, 3])
+        self.assertEqual([r["frame_id"] for r in dense_rows if r["number_read"]], [0, 2, 3])
+
+    def test_pipeline_rejects_invalid_jersey_spacing_before_io(self):
+        paths = [Path("unused")] * 3
+        with self.assertRaisesRegex(ValueError, "requires --jerseys"):
+            run(*paths, 0., 1., .5, jersey_read_spacing=.06)
+        for invalid in (0., -.06, float("inf"), float("nan")):
+            with self.subTest(spacing=invalid):
+                with self.assertRaisesRegex(ValueError, "positive, finite"):
+                    run(*paths, 0., 1., .5, jerseys=True, jersey_read_spacing=invalid)

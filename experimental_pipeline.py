@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from hashlib import file_digest
 import json
+from math import isfinite
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -31,6 +32,7 @@ from team_run import dump
 
 
 TEAMS = ("A", "B")
+DEFAULT_JERSEY_READ_SPACING = .12
 
 
 def evidence(stream, settings, calibration):
@@ -68,7 +70,7 @@ def evidence(stream, settings, calibration):
     return rows, np.asarray(role), np.asarray(texture), tracks, timing
 
 
-def jersey_stage(rows, frames, *, bridge_gaps=False):
+def jersey_stage(rows, frames, *, bridge_gaps=False, read_spacing=DEFAULT_JERSEY_READ_SPACING):
     reader = build_reader()
     grouped = defaultdict(list)
     for row in rows:
@@ -82,7 +84,7 @@ def jersey_stage(rows, frames, *, bridge_gaps=False):
         rgb = np.asarray(frame.image)
         for row in grouped[frame.frame_id]:
             key = row["temp_track_id"]
-            if row["prior_team"] is None or frame.timestamp_s - last_read.get(key, -1.) < .12:
+            if row["prior_team"] is None or frame.timestamp_s - last_read.get(key, -1.) < read_spacing:
                 continue
             x, y, r, b = map(round, row["box"])
             crop = cv2.cvtColor(rgb[max(0,y):b,max(0,x):r], cv2.COLOR_RGB2BGR)
@@ -138,9 +140,17 @@ def preview(rows, timing, frames, output):
         writer.release()
 
 
-def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False):
+def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False,
+        *, jersey_read_spacing=None):
     if bridge_gaps and not jerseys:
         raise ValueError("Gap bridging requires jersey evidence")
+    if jersey_read_spacing is not None:
+        if not jerseys:
+            raise ValueError("Custom jersey read spacing requires --jerseys")
+        if not isfinite(jersey_read_spacing) or jersey_read_spacing <= 0:
+            raise ValueError("Jersey read spacing must be a positive, finite number of seconds")
+    else:
+        jersey_read_spacing = DEFAULT_JERSEY_READ_SPACING
     if not 0 < calibration < end-start:
         raise ValueError("Calibration must be shorter than the selected interval")
     cv2.setNumThreads(4)
@@ -160,7 +170,8 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                                    assignment_role_gate=settings["assignment_role_gate"],
                                    detector_referee_guard=settings["detector_referee_guard"], texture=texture)
     linked = perf_counter()
-    identity = jersey_stage(output, source(), bridge_gaps=bridge_gaps) if jerseys else None
+    identity = (jersey_stage(output, source(), bridge_gaps=bridge_gaps, read_spacing=jersey_read_spacing)
+                if jerseys else None)
     identity_time = perf_counter()-linked if jerseys else None
     write_tracks(out/"tracks.parquet", tracks)
     pq.write_table(pa.Table.from_pylist(timing), out/"frames.parquet")
@@ -177,6 +188,8 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                    guard_abstentions=sum(r["reason"]=="referee_guard_abstention" for r in output),
                    capture_and_feature_s=measured-begin, classify_s=linked-measured, identity_s=identity_time,
                    identity=identity)
+    if jerseys and jersey_read_spacing != DEFAULT_JERSEY_READ_SPACING:
+        metrics["jersey_read_spacing_seconds"] = jersey_read_spacing
     dump(out/"summary.json",metrics)
     if render:
         preview(output,timing,source(),out/"preview.mp4")
@@ -193,6 +206,9 @@ if __name__ == "__main__":
     cli.add_argument("--jerseys",action="store_true")
     cli.add_argument("--render",action="store_true")
     cli.add_argument("--bridge-jersey-gaps",action="store_true")
+    cli.add_argument("--jersey-read-spacing", type=float, metavar="SECONDS",
+                     help="minimum time between CPU jersey read attempts per track (default: 0.12)")
     args=cli.parse_args()
-    report=run(args.video,args.policy,args.out,args.start,args.end,args.calibration_seconds,args.jerseys,args.render,args.bridge_jersey_gaps)
+    report = run(args.video, args.policy, args.out, args.start, args.end, args.calibration_seconds,
+                 args.jerseys, args.render, args.bridge_jersey_gaps, jersey_read_spacing=args.jersey_read_spacing)
     print(json.dumps({k:v for k,v in report.items() if k!="identity"},indent=2))
