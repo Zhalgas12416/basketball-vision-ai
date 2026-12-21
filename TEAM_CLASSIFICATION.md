@@ -149,3 +149,13 @@ Use the annotated local interval to compare full-frame detections, weak boxes al
 ```
 
 The replay records observation matches, changes in track ID across matched observations, track IDs shared by labeled subjects, and the number of tracks emitted. Values are for the annotated players in the requested interval. The references do not cover every visible person, so the number of unmatched tracks cannot establish false-positive or referee-rejection rates.
+
+## Frozen role gates on continuous tracks
+
+Use the original quality replay and its original identity mapping for the track-ID-based referee intervals. The evaluator independently matches visible and partially visible player boxes to the same tracks. It replays the role gates once with measured motion and once with the motion cue withheld. The score excludes other unlabeled tracks from player and referee counts.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.continuous_role_replay $video runs/quality_replay_01 data/annotations/court_02_roles.csv data/annotations/recovery_people.csv $detectorGuard 416 1015 $results
+```
+
+The referee intervals label observations on the original tracks. They do not count referees missing from the tracker. The experiment measures role eligibility on a continuous historical recording and leaves team and identity decisions out of the replay.
