@@ -42,6 +42,32 @@ def read_boxes(archive, name, size, invalid):
         yield ROLES[category], clipped
 
 
+def frames_from_archive(archive, games, calibration):
+    classes = archive.read("yolo/data.yaml").decode("utf8").splitlines()
+    if [line[2:] for line in classes if line.startswith("- ")] != ["basketball", "hoop", "player", "referee"]:
+        raise ValueError("Unexpected E-BARD class order")
+    frames = {}
+    for name in sorted(archive.namelist()):
+        path = PurePosixPath(name)
+        if path.suffix != ".txt" or path.parent.name != "labels" or path.parts[0] != "yolo":
+            continue
+        game, index = path.stem.rsplit("_", 1)
+        frame = int(index)
+        if game not in games or frame in calibration.get(game, ()):
+            continue
+        if (game, frame) in frames:
+            raise ValueError(f"Duplicate annotated image for {game}, frame {frame}")
+        frames[game, frame] = path
+    return frames
+
+
+def read_frame(archive, label_path, invalid):
+    image_path = label_path.parent.parent / "images" / label_path.with_suffix(".jpg").name
+    with Image.open(BytesIO(archive.read(image_path.as_posix()))) as src:
+        image = src.convert("RGB")
+    return image, list(read_boxes(archive, label_path.as_posix(), image.size, invalid))
+
+
 def run(path, cohort, policy_path, out):
     cv2.setNumThreads(4)
     out.mkdir(parents=True, exist_ok=False)
@@ -58,26 +84,10 @@ def run(path, cohort, policy_path, out):
                       referee_threshold=assignment["threshold"]))
     counts = defaultdict(lambda: defaultdict(Counter))
     invalid = Counter()
-    frames = set()
     with ZipFile(path) as archive:
-        classes = archive.read("yolo/data.yaml").decode("utf8").splitlines()
-        if [line[2:] for line in classes if line.startswith("- ")] != ["basketball", "hoop", "player", "referee"]:
-            raise ValueError("Unexpected E-BARD class order")
-        for name in sorted(archive.namelist()):
-            label_path = PurePosixPath(name)
-            if label_path.suffix != ".txt" or label_path.parent.name != "labels" or label_path.parts[0] != "yolo":
-                continue
-            game, index = label_path.stem.rsplit("_", 1)
-            frame = int(index)
-            if game not in games or frame in calibration[game]:
-                continue
-            if (game, frame) in frames:
-                raise ValueError(f"Duplicate annotated image for {game}, frame {frame}")
-            frames.add((game, frame))
-            image_path = label_path.parent.parent / "images" / label_path.with_suffix(".jpg").name
-            with Image.open(BytesIO(archive.read(image_path.as_posix()))) as src:
-                image = src.convert("RGB")
-            truth = list(read_boxes(archive, name, image.size, invalid))
+        frames = frames_from_archive(archive, games, calibration)
+        for (game, frame), label_path in frames.items():
+            image, truth = read_frame(archive, label_path, invalid)
             if not truth:
                 continue
             people = [Observation(game, frame, 0., "player", box, "manual", temp_track_id=str(i))

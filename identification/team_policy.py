@@ -40,7 +40,8 @@ def predict_rows(rows, policy, role_scores=None):
     return out
 
 
-def abstain_team_assignments(rows, predictions, scores, cutoff):
+def abstain_team_assignments(rows, predictions, scores, cutoff, *, score_field="assignment_role_score",
+                             reason="assignment_role_abstention"):
     """Use independent role evidence to abstain after team calibration and voting."""
     cutoff = float(cutoff)
     scores = np.asarray(scores, dtype=float)
@@ -55,15 +56,15 @@ def abstain_team_assignments(rows, predictions, scores, cutoff):
     output = []
     for row in predictions:
         score = by_track[key(row)]
-        prediction = dict(row, assignment_role_score=score)
+        prediction = dict(row, **{score_field: score})
         if row["team"] in ("A", "B") and score < cutoff:
             prediction.update(team="AMBIGUOUS", p_a=None, confidence=0.,
-                              alternative=None, margin=None, reason="assignment_role_abstention")
+                              alternative=None, margin=None, reason=reason)
         output.append(prediction)
     return output
 
 
-def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=None):
+def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=None, referee_guard=None):
     """Native frames + existing tracking observations + explicit local policy."""
     feature=policy["feature"]
     rows=[dict(r,vectors=dict(r["vectors"])) for r in rows]
@@ -78,6 +79,8 @@ def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=N
                 r["vectors"][feature,"hsv"]=extract(rgb,r["box"],variant=feature)
     if policy["gate"] == "role" and role_model is None:
         raise ValueError("A locally trained role model is required")
+    if referee_guard is not None and assignment_role_gate is None:
+        raise ValueError("The referee guard requires the incumbent assignment role gate")
     role_features = None
     if policy["gate"] == "role" or assignment_role_gate is not None:
         role_features = features_for_rows(rows, clips)
@@ -88,4 +91,9 @@ def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=N
     if assignment_role_gate is None:
         return predictions
     assignment_scores = score_role(assignment_role_gate["model"], role_features)
-    return abstain_team_assignments(rows, predictions, assignment_scores, assignment_role_gate["threshold"])
+    predictions = abstain_team_assignments(rows, predictions, assignment_scores, assignment_role_gate["threshold"])
+    if referee_guard is None:
+        return predictions
+    guard_scores = score_role(referee_guard["model"], role_features)
+    return abstain_team_assignments(rows, predictions, guard_scores, referee_guard["threshold"],
+                                    score_field="referee_guard_score", reason="referee_guard_abstention")
