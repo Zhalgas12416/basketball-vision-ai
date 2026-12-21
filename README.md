@@ -524,6 +524,11 @@ The team timeline records `reader_method` when
 the guarded readers are enabled. The preview uses causal `live_id` labels.
 Use `player_id` for the retrospective result. Both stay clip-local.
 The guarded combination was checked on two intervals of one recording.
+Set `--light-jersey-read-spacing 0.03` to sample the light reader at a
+separate interval. Keep `--jersey-read-spacing 0.06` to preserve the dark
+reader's cadence in that comparison. If both are scheduled on one frame,
+a successful dark read takes precedence. This profile trades additional
+light-reader work for improved coverage on the tested recording.
 
 Add `--jersey-reentry` for retrospective re-identification on a longer
 interval, such as `--end 17.1`. A returning track must independently confirm

@@ -68,11 +68,29 @@ class ExperimentalPipelineTest(unittest.TestCase):
         light.assert_called_once()
         self.assertEqual([(r["number_read"], r["reader_method"]) for r in rows], [("15", "dark"), ("4", "light")])
 
+    def test_light_reader_can_sample_between_dark_attempts(self):
+        image = Image.new("RGB", (80, 100))
+        frames = [VideoFrame(i, t, image) for i, t in enumerate((2., 2.04, 2.08, 2.12))]
+        rows = [dict(clip_id="clip", frame_id=f.frame_id, timestamp_s=f.timestamp_s,
+                     box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98,
+                     team="B", temp_track_id="D1", calibration=False) for f in frames]
+        with patch("experimental_pipeline.build_reader") as dark, patch("experimental_pipeline.read_light") as light:
+            dark.return_value.side_effect = [dict(number=None, confidence=0.), dict(number="11", confidence=.93)]
+            light.return_value = ("4", .94, .2)
+            audit = jersey_stage(rows, frames, read_spacing=.06, guarded_readers=True, light_read_spacing=.03)
+        self.assertEqual([(r["number_read"], r["reader_method"]) for r in rows],
+                         [("4", "light"), ("4", "light"), ("11", "dark"), ("4", "light")])
+        self.assertEqual((audit["reader_calls"], audit["light_reader_calls"]), (2, 3))
+
     def test_pipeline_rejects_invalid_jersey_spacing_before_io(self):
         paths = [Path("unused")] * 3
         with self.assertRaisesRegex(ValueError, "requires --jerseys"):
             run(*paths, 0., 1., .5, jersey_read_spacing=.06)
+        with self.assertRaisesRegex(ValueError, "requires --guarded-jersey-readers"):
+            run(*paths, 0., 1., .5, jerseys=True, light_read_spacing=.03)
         for invalid in (0., -.06, float("inf"), float("nan")):
             with self.subTest(spacing=invalid):
                 with self.assertRaisesRegex(ValueError, "positive, finite"):
                     run(*paths, 0., 1., .5, jerseys=True, jersey_read_spacing=invalid)
+                with self.assertRaisesRegex(ValueError, "positive, finite"):
+                    run(*paths, 0., 1., .5, jerseys=True, guarded_readers=True, light_read_spacing=invalid)
