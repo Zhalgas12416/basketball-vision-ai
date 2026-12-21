@@ -59,3 +59,24 @@ The comparison frontier uses accuracy, coverage and single-run feature plus clas
 Timings can vary. The 19.8 s CPU replay including rendering peaked at 317 MiB process RAM.
 No GPU model ran. Mask extraction accepts existing RLE masks but these caches lacked them.
 SAM cost, learned embeddings, unseen games, full-rate continuous video and actual VLM calls remain unvalidated.
+
+## Referee gates on detector proposals
+
+Run the cache and replay commands from the repository root. Use the local E-BARD detection archive, the original E-BARD crop cohort JSON, and the two frozen role policies. The original cohort JSON supplies the eight development games and excludes their labeled calibration frames. The cache defines the 16 calibration and 36 final games using the same split as the annotated-box experiment.
+
+```powershell
+	$p = '.\.venv\Scripts\python.exe'
+	& $p -B -m evaluation.role_detector_cache infer $archive --cohort $cohort --out $cache
+	& $p -B -m evaluation.role_detector_cache features $archive --cohort $cohort --out $cache --splits development calibration
+	& $p -B -m evaluation.role_detector_replay select --development "$cache/development.jsonl" --calibration "$cache/calibration.jsonl" --policy $policy --guard $guard --out $selection
+	& $p -B -m evaluation.role_detector_cache features $archive --cohort $cohort --out $cache --splits final
+	& $p -B -m evaluation.role_detector_replay replay --final "$cache/final.jsonl" --policy $policy --guard $guard --frozen "$selection/frozen.json" --out $results
+```
+
+Use new output directories. Point `$guard` at the annotated-box guard and `$policy` at the same policy without that guard. Use the pinned OpenCV Zoo weights from `main.py fetch-yolox` if the weights are missing. The cache records detector settings and file checksums.
+
+YOLOX runs on the native frame through the repository's full-frame adapter. The evaluator matches proposals to independent player and referee boxes one to one at an IoU of at least 0.50. The matching maximizes the number of matches first and total IoU second. Unmatched proposals have unknown roles. Annotated people with missed detections count against recall. The replay reports role eligibility before team assignment. Sparse frames provide no continuous motion or calibrated court coordinates.
+
+Selection uses leave-one-game-out scores on the eight development games and full development fits on calibration. A candidate must retain every player accepted by the incumbent in both cohorts with a score margin of 0.02 and reject at least one more referee in calibration. Among eligible candidates, the script ranks calibration rejection first and development rejection second. It records the model and threshold before final replay. Read `changed_rows.json` for each changed proposal and `result.json` for the confusion counts and per-game results.
+
+When the texture forest clears the final player-retention check and removes extra referees, the replay writes an opt-in `guarded_policy.json`. Use it with `team_policy_run.py MANIFEST --policy POLICY --out DIRECTORY`. The forest runs after team prototype fitting and temporal voting. It can withhold a team label using role features and crop texture. Keep the experimental policy file and replay outputs local.

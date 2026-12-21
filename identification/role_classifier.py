@@ -118,7 +118,7 @@ def score_role(model, X):
 
 
 
-def features_for_rows(rows, clips):
+def features_for_rows(rows, clips, *, include_texture=False):
     """Aligned role matrix for the original team_data.load_rows observations."""
     from collections import defaultdict
     from PIL import Image
@@ -126,10 +126,14 @@ def features_for_rows(rows, clips):
     from adapters.base_tracker import Observation
     from adapters.player_cues import MotionSupport
 
+    if include_texture:
+        from identification.role_texture import texture_features
+
     frames = defaultdict(list)
     for i,r in enumerate(rows):
         frames[r["clip_id"],r["frame_id"]].append(i)
     features = [None]*len(rows)
+    texture = [None]*len(rows) if include_texture else None
     for clip,clip_frames in clips.items():
         motion = MotionSupport()
         for fid,(timestamp,path,_) in sorted(clip_frames.items()):
@@ -145,6 +149,10 @@ def features_for_rows(rows, clips):
             signals=cues(image,image.size,people,timestamp,motion)
             for i,p,signal in zip(indices,people,signals):
                 features[i]=role_features(rgb,p.bbox_xyxy,signal)
+                if texture is not None:
+                    texture[i] = texture_features(rgb, p.bbox_xyxy)
     if any(x is None for x in features):
         raise ValueError("Missing role frame")
+    if texture is not None:
+        return np.asarray(features), np.asarray(texture)
     return np.asarray(features)

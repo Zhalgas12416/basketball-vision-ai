@@ -16,6 +16,7 @@ def run(manifest,policy_file,out,tracks=None):
     predictions = apply_policy(
         rows, clips, cfg["policy"], cfg.get("role_model"),
         assignment_role_gate=cfg.get("assignment_role_gate"), referee_guard=cfg.get("referee_guard"),
+        detector_referee_guard=cfg.get("detector_referee_guard"),
     )
     timeline=[{k:v for k,v in r.items() if k not in ("vectors","baseline")}
               for r in predictions]

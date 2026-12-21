@@ -6,6 +6,7 @@ from PIL import Image
 from configs.team_classification import CANDIDATE
 from identification.foreground_features import VARIANTS, extract
 from identification.role_classifier import features_for_rows, score_role
+from identification.role_forest import forest_score, load_forest
 from identification.robust_team_prototypes import METHODS, discover as supported
 from identification.team_prototypes import classify
 
@@ -64,7 +65,8 @@ def abstain_team_assignments(rows, predictions, scores, cutoff, *, score_field="
     return output
 
 
-def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=None, referee_guard=None):
+def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=None,
+                 referee_guard=None, detector_referee_guard=None):
     """Native frames + existing tracking observations + explicit local policy."""
     feature=policy["feature"]
     rows=[dict(r,vectors=dict(r["vectors"])) for r in rows]
@@ -79,10 +81,14 @@ def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=N
                 r["vectors"][feature,"hsv"]=extract(rgb,r["box"],variant=feature)
     if policy["gate"] == "role" and role_model is None:
         raise ValueError("A locally trained role model is required")
-    if referee_guard is not None and assignment_role_gate is None:
+    if referee_guard is not None and detector_referee_guard is not None:
+        raise ValueError("Select one referee guard")
+    if (referee_guard is not None or detector_referee_guard is not None) and assignment_role_gate is None:
         raise ValueError("The referee guard requires the incumbent assignment role gate")
     role_features = None
-    if policy["gate"] == "role" or assignment_role_gate is not None:
+    if detector_referee_guard is not None:
+        role_features, texture = features_for_rows(rows, clips, include_texture=True)
+    elif policy["gate"] == "role" or assignment_role_gate is not None:
         role_features = features_for_rows(rows, clips)
     scores = None
     if policy["gate"] == "role":
@@ -92,8 +98,14 @@ def apply_policy(rows, clips, policy, role_model=None, *, assignment_role_gate=N
         return predictions
     assignment_scores = score_role(assignment_role_gate["model"], role_features)
     predictions = abstain_team_assignments(rows, predictions, assignment_scores, assignment_role_gate["threshold"])
-    if referee_guard is None:
+    if detector_referee_guard is not None:
+        forest = load_forest(detector_referee_guard["forest"])
+        guard_scores = forest_score(forest, np.c_[role_features, texture])
+        cutoff = detector_referee_guard["threshold"]
+    elif referee_guard is not None:
+        guard_scores = score_role(referee_guard["model"], role_features)
+        cutoff = referee_guard["threshold"]
+    else:
         return predictions
-    guard_scores = score_role(referee_guard["model"], role_features)
-    return abstain_team_assignments(rows, predictions, guard_scores, referee_guard["threshold"],
+    return abstain_team_assignments(rows, predictions, guard_scores, cutoff,
                                     score_field="referee_guard_score", reason="referee_guard_abstention")
