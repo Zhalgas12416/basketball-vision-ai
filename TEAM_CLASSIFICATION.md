@@ -115,3 +115,26 @@ Use the frozen YOLOX feature cache, the two E-BARD archives, and the validated d
 The evaluator verifies each cached native annotation, then sorts by numeric source frame within game. It uses the first two numbered cached frames for team calibration and scores later frames. IDs are local to each frame, and timestamps are ordinal indices. This evaluates frame ordering and team grouping. It cannot measure track continuity or recovery time in seconds.
 
 Publisher team crop labels join to player boxes by RGB similarity and crop dimensions. The join excludes uncertain or duplicate candidates and runs independently of detector and team predictions. A proposal inherits a reference label only through the existing one-to-one detector match. Unmatched proposals retain unknown roles. The report includes publisher-named and game-aligned correctness, missed detections, assigned players, assigned referees, and exact proposal changes for the forest and calibration retry.
+
+## Supplemental detections and fixed team prototypes
+
+The expansion benchmark compares lower-confidence full-frame proposals and two overlapping half-frame views. Both append boxes to the cached detector output. The benchmark suppresses duplicate supplements and keeps the original detector boxes and predictions. It fits team prototypes on the original proposals and scores supplements against those prototypes. All proposals are matched one to one to the same independent references. Recovered boxes can remain unassigned when role or team evidence is weak.
+
+Run the expansion cache and paired replay on development and calibration, passing each split's verified feature cache. Use fresh directories.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.role_detector_expansion "$cache/development.jsonl" $archive $developmentExpansion
+	& .\.venv\Scripts\python.exe -B -m evaluation.role_detector_expansion "$cache/calibration.jsonl" $archive $calibrationExpansion
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_detector_rescue replay $archive $teamCrops "$cache/development.jsonl" $developmentExpansion $detectorGuard $development
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_detector_rescue replay $archive $teamCrops "$cache/calibration.jsonl" $calibrationExpansion $detectorGuard $calibration
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_detector_rescue choose "$development/trials.json" "$calibration/trials.json" $frozen
+```
+
+Use `--mode lower_score` with `choose` to freeze the competing full-frame result under the same constraints. If selection emits a frozen file, use its `candidate.mode` for the final expansion cache. Pass the frozen file on final replay.
+
+```powershell
+	& .\.venv\Scripts\python.exe -B -m evaluation.role_detector_expansion "$cache/final.jsonl" $archive $finalExpansion --modes $expansionMode
+	& .\.venv\Scripts\python.exe -B -m evaluation.team_detector_rescue replay $archive $teamCrops "$cache/final.jsonl" $finalExpansion $detectorGuard $final --frozen $frozen
+```
+
+Selection requires a positive correct-assignment gain on calibration. Across development and calibration it protects each matched and assigned player observation and each correct player assignment, and allows zero new referee team labels. The replay reports raw detector matches separately from new team labels. Labels on unmatched proposals have unknown roles. This experiment evaluates supplemental detections offline and does not change runtime detection settings.
