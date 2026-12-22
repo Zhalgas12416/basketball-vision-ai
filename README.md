@@ -566,6 +566,24 @@ referee only on a unique, high-overlap native box at the matching frame
 and timestamp. It preserves projected players and records applied exclusions
 in `reference_role_veto`.
 
+## Optional cross-window offline identity
+
+For a returning player who confirms after the primary interval ends, run
+the experimental player pipeline on an overlapping later interval using
+the same video and policy. Then reconcile both caches.
+
+```powershell
+& $python identity_merge.py $primary $extension $video $merged
+```
+
+This replays jersey reading densely on the primary cache and adds an
+offline ID only when an independent primary anchor agrees with a separately
+confirmed return. The return must have later votes and a unique native-box
+match throughout its overlap. Existing named rows, live IDs, frame timing
+and detector tracks stay intact. The merged cache can feed the existing
+experimental court and possession timeline. The audited result covers one
+recording.
+
 ## Experimental basketball events and box score
 
 Export an event log and preliminary player and team totals from a saved
