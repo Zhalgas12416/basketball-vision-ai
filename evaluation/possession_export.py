@@ -21,7 +21,7 @@ def evaluate(predictions, players, labels, first_frame):
     indexed = {(r["clip_id"], int(r["frame_id"])): r for r in predictions}
     if len(indexed) != len(predictions):
         raise ValueError("Possession predictions must have unique clip and frame keys")
-    counts, states, details = Counter(), Counter(), []
+    counts, states, gaps, details = Counter(), Counter(), Counter(), []
     seen = set()
     for label in labels:
         key = label["clip_id"], int(label["frame_id"])
@@ -50,14 +50,30 @@ def evaluate(predictions, players, labels, first_frame):
         if control and expected is not None:
             counts["localizable_control_calls"] += 1
             counts["correct_localizable_owner_calls"] += prediction["temporary_track_id"] == expected
-        details.append(dict(clip_id=key[0], frame_id=key[1], reference=label["state"],
+        gap = None
+        if truth and not control:
+            if not prediction:
+                gap = "outside_prediction"
+            elif prediction.get("ball_u") in (None, "") or prediction.get("ball_v") in (None, ""):
+                gap = "no_accepted_ball_observation"
+            elif expected is None:
+                gap = "no_unique_reference_owner_match"
+            else:
+                gap = "observed_inputs_without_control"
+        elif control and not truth:
+            gap = "control_on_official_reference" if label["state"] == "OFFICIAL" else "control_on_noncontrol_reference"
+        elif control and expected is not None and prediction["temporary_track_id"] != expected:
+            gap = "different_owner_from_reference_match"
+        if gap:
+            gaps[gap] += 1
+        details.append(dict(clip_id=key[0], frame_id=key[1], reference=label["state"], evidence_gap=gap,
                             status=status, expected_track=expected, track=prediction.get("temporary_track_id"),
                             named_owner=prediction.get("controller")))
 
     def ratio(a, b):
         return counts[a] / counts[b] if counts[b] else None
 
-    return dict(counts=counts, statuses=states,
+    return dict(counts=counts, statuses=states, evidence_gaps=gaps,
                 control_precision=ratio("true_control_calls", "control_calls"),
                 control_recall=ratio("true_control_calls", "reference_controls"),
                 named_control_coverage=ratio("named_true_control_calls", "reference_controls"),
