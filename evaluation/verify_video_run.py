@@ -9,7 +9,7 @@ from pathlib import Path
 import av
 import pyarrow.parquet as pq
 
-from basketball_run import box_scores, review_queue
+from basketball_run import box_scores, evidence_playback, review_queue
 
 
 def source_frames(video, start, end):
@@ -54,18 +54,20 @@ def check(run, perception_cache=None, source_video=None):
         raise ValueError("Native frame count mismatch")
     events = load("events/events.json")
     ids = {e["event_id"] for e in events}
+    origin = timing[0]["timestamp_s"]
     for event in events:
         points = [(event["start_frame_id"], event["timestamp_s"]),
                   (event["end_frame_id"], event["end_timestamp_s"])]
         points.extend((r["frame_id"], r["timestamp_s"]) for r in event["evidence"])
         if any(native.get(frame) != time for frame, time in points):
             raise ValueError(f"Event {event['event_id']} has misaligned native evidence")
+        if "evidence_playback" in event and event["evidence_playback"] != evidence_playback(event, origin):
+            raise ValueError(f"Event {event['event_id']} has misaligned playback evidence")
         if any(event[k] not in ids for k in ("shot_event_id", "pass_event_id") if k in event):
             raise ValueError(f"Event {event['event_id']} refers to a missing event")
     scores = box_scores(events)
     if scores != load("events/box_score.json"):
         raise ValueError("Box score differs from the event ledger")
-    origin = timing[0]["timestamp_s"]
     if review_queue(events, scores, origin) != load("events/review_queue.json"):
         raise ValueError("Review queue differs from the event ledger")
     video = run/"events/annotated_tracking.mp4"

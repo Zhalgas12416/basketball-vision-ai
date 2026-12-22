@@ -56,6 +56,8 @@ class BasketballRunTests(unittest.TestCase):
             self.assertEqual([e["status"] for e in events].count("CONFIRMED"), 5)
             self.assertEqual([e["event_type"] for e in events if e["event_type"].startswith("POSSESSION_")],
                              ["POSSESSION_ACQUISITION", "POSSESSION_RELEASE"])
+            acquisition, = [e for e in events if e["event_type"] == "POSSESSION_ACQUISITION"]
+            self.assertEqual(acquisition["evidence_playback"], {"start_s": .08, "end_s": .16})
             assist, = [e for e in events if e["event_type"] == "ASSIST"]
             self.assertTrue(all(e["evidence"] and e["input_mode"]=="oracle" for e in events))
             self.assertEqual((assist["event_type"], assist["pass_event_id"],

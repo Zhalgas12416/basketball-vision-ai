@@ -622,6 +622,8 @@ The possession CSV distinguishes fresh control with a persistent or temporary
 ID, contested states, unknown states and no control. Only accepted raw ball
 observations contribute event evidence. The event log includes native frame
 IDs, timestamps, the actor when available, and supporting ball coordinates.
+Each event includes `evidence_playback` with start and end seconds relative
+to the exported clip, covering the event and all its supporting observations.
 One-camera shot hypotheses go to review. Confirmed pass counts require a
 continuous observed same-team transfer. Possession acquisition and release
 require observed ball positions across a transition and two consecutive frames

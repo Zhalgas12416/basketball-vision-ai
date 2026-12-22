@@ -248,6 +248,13 @@ def apply_context_reviews(events, rows, reviews):
                                  for f in sorted(frames))
 
 
+def evidence_playback(event, origin):
+    """Locate an event and its supporting observations on the annotated clip."""
+    times = [event["timestamp_s"], event["end_timestamp_s"]]
+    times.extend(row["timestamp_s"] for row in event["evidence"])
+    return dict(start_s=round(min(times) - origin, 9), end_s=round(max(times) - origin, 9))
+
+
 def review_queue(events, scores, video_start_s):
     """Create a local review index with offsets into the exported clip."""
     pending = set(scores["review_event_ids"])
@@ -318,8 +325,11 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                      clip_id=observed[0]["clip_id"])
         events.append(event)
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
+    origin = observed[0]["timestamp_s"]
+    for event in events:
+        event["evidence_playback"] = evidence_playback(event, origin)
     scores = box_scores(events)
-    queue = review_queue(events, scores, observed[0]["timestamp_s"])
+    queue = review_queue(events, scores, origin)
     summary = dict(review_queue_items=len(queue), input_mode="oracle" if oracle else "automatic", frames=len(observed),
                    reviewed_events=sum(e["input_mode"] == "reviewed" for e in events),
                    possession_coverage=Counter(r["possession_status"] for r in observed),
