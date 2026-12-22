@@ -28,7 +28,10 @@ class BasketballEventsTests(unittest.TestCase):
             ([sample(1, (29, 38)), sample(2, (49, 38))], sample(3, (63, 41), "B#2")),
         ):
             with self.subTest(middle=middle, end=end):
-                self.assertEqual(list(recognize_events([release, *middle, end])), [])
+                events = list(recognize_events([release, *middle, end]))
+                self.assertEqual([e["event_type"] for e in events],
+                                 ["TURNOVER"] if end["controller_team"] == "B" else [])
+                self.assertTrue(all(e["status"] == "REVIEW" for e in events))
 
     def test_rim_crossing_is_review_unless_corroborated_by_oracle(self):
         flight = [sample(1, (84, 22)), sample(2, (92, 10)), sample(3, (100, 17)),

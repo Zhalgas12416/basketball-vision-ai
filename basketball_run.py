@@ -21,7 +21,7 @@ STATE_LABELS = {
 }
 BOX_FIELDS = ("passes", "passes_received", "shot_attempts", "made", "missed", "points", "makes_without_point_value")
 SHOT_SPLITS = ("field_goals", "three_pointers", "free_throws")
-CONTEXT_FIELDS = ("assists", "offensive_rebounds", "defensive_rebounds")
+CONTEXT_FIELDS = ("assists", "offensive_rebounds", "defensive_rebounds", "turnovers", "steals")
 SHOT_FIELDS = tuple(f"{kind}_{suffix}" for kind in SHOT_SPLITS for suffix in ("made", "attempted"))
 
 
@@ -126,6 +126,17 @@ def box_scores(events):
                 credit(event_id, team, None, field, value)
                 if player is not None:
                     credit(event_id, team, player, field, value)
+        elif stat == "TURNOVER":
+            if not player or not event.get("review_source"):
+                raise ValueError("Turnovers require reviewed attribution")
+            credit(event_id, team, None, "turnovers")
+            credit(event_id, team, player, "turnovers")
+            if event.get("credit_steal"):
+                recipient, opponent = event["recipient_id"], event["recipient_team"]
+                if not recipient or {team, opponent} != {"A", "B"}:
+                    raise ValueError("A steal requires an identified opponent")
+                credit(event_id, opponent, None, "steals")
+                credit(event_id, opponent, recipient, "steals")
         elif stat in ("ASSIST", "REBOUND"):
             field = "assists" if stat == "ASSIST" else {
                 "OFFENSIVE": "offensive_rebounds", "DEFENSIVE": "defensive_rebounds"
@@ -142,7 +153,7 @@ def box_scores(events):
                 review_event_ids=review, unattributed_event_ids=unattributed,
                 contributions=contributions,
                 unavailable_statistics={k: None for k in (
-                    "steals", "turnovers", "blocks")})
+                    "blocks",)})
 
 
 def apply_shot_reviews(events, rows, reviews):
@@ -195,7 +206,7 @@ def apply_context_reviews(events, rows, reviews):
         frames = set(review["evidence_frames"])
         source, decision = review["source"], review["decision"]
         if (event is None or event["event_type"] != review["event_type"]
-                or event["event_type"] not in ("ASSIST", "REBOUND") or event["status"] != "REVIEW"):
+                or event["event_type"] not in ("ASSIST", "REBOUND", "TURNOVER") or event["status"] != "REVIEW"):
             raise ValueError("Context review must identify an unresolved candidate")
         start, end = event["start_frame_id"], event["end_frame_id"]
         if (not {start, end} <= frames or any(f not in native or not start <= f <= end for f in frames)
@@ -203,7 +214,13 @@ def apply_context_reviews(events, rows, reviews):
             raise ValueError("Invalid context decision or native evidence")
         if decision == "CONFIRMED" and not event["player_id"]:
             raise ValueError("Confirming a context statistic requires a resolved player")
+        steal = review.get("credit_steal", False)
+        if not isinstance(steal, bool) or (steal and (
+                event["event_type"] != "TURNOVER" or decision != "CONFIRMED" or not event["recipient_id"])):
+            raise ValueError("Steal credit requires an explicitly confirmed turnover")
         event.update(status=decision, confidence=None, review_source=source, input_mode="reviewed")
+        if event["event_type"] == "TURNOVER":
+            event["credit_steal"] = steal
         event["evidence"].extend(dict(kind="reviewed_native_frame", frame_id=f, timestamp_s=native[f])
                                  for f in sorted(frames))
 

@@ -142,6 +142,13 @@ def recognize_events(frames, hoop=None):
             event = shot
             if event is None and not pause and control:
                 event = _pass(start, flight, frame)
+            if (event is None and not pause and control and flight
+                    and {start.get("controller_team"), frame.get("controller_team")} == {"A", "B"}
+                    and now - start["timestamp_s"] <= config.PASS_MAX_S):
+                event = _event("TURNOVER", start, frame, status="REVIEW", confidence=None,
+                               recipient=control, evidence=[_evidence(start, "prior_control"),
+                               _evidence(flight[0], "observed_flight"), _evidence(frame, "opponent_control")])
+                event["recipient_team"] = frame["controller_team"]
             if event:
                 yield event
             start, flight = None, []

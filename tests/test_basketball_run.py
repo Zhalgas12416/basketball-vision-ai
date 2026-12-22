@@ -62,7 +62,8 @@ class BasketballRunTests(unittest.TestCase):
                                                   field_goals_made=1, field_goals_attempted=1,
                                                   three_pointers_made=1, three_pointers_attempted=1,
                                                   free_throws_made=None, free_throws_attempted=None, assists=None,
-                                                  offensive_rebounds=None, defensive_rebounds=None)])
+                                                  offensive_rebounds=None, defensive_rebounds=None,
+                                                  turnovers=None, steals=None)])
             run(root, root/"automatic", hoop)
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
@@ -113,3 +114,16 @@ class BasketballRunTests(unittest.TestCase):
         self.assertEqual(result["players"][0]["defensive_rebounds"], 1)
         self.assertEqual(result["teams"][0]["defensive_rebounds"], 1)
         self.assertTrue(all(c["event_id"] == "E2" for c in result["contributions"]))
+
+    def test_steal_requires_explicit_credit_on_reviewed_turnover(self):
+        candidate = dict(event_id="E1", event_type="TURNOVER", status="REVIEW", team="A",
+                         player_id="A#1", recipient_team="B", recipient_id="B#2",
+                         start_frame_id=1, end_frame_id=2, evidence=[])
+        rows = [dict(frame_id=i, timestamp_s=i*.04) for i in (1, 2)]
+        for credit in (False, True):
+            event = dict(candidate, evidence=[])
+            apply_context_reviews([event], rows, [dict(event_id="E1", event_type="TURNOVER",
+                decision="CONFIRMED", source="scorer", evidence_frames=[1, 2], credit_steal=credit)])
+            teams = {r["team"]: r for r in box_scores([event])["teams"]}
+            self.assertEqual(teams["A"]["turnovers"], 1)
+            self.assertEqual(teams.get("B", {}).get("steals"), 1 if credit else None)
