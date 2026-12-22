@@ -8,7 +8,7 @@ from pathlib import Path
 import av
 import pyarrow.parquet as pq
 
-from basketball_run import box_scores
+from basketball_run import box_scores, review_queue
 
 
 def check(run, perception_cache=None):
@@ -37,16 +37,29 @@ def check(run, perception_cache=None):
             raise ValueError(f"Event {event['event_id']} has misaligned native evidence")
         if any(event[k] not in ids for k in ("shot_event_id", "pass_event_id") if k in event):
             raise ValueError(f"Event {event['event_id']} refers to a missing event")
-    if box_scores(events) != load("events/box_score.json"):
+    scores = box_scores(events)
+    if scores != load("events/box_score.json"):
         raise ValueError("Box score differs from the event ledger")
+    origin = timing[0]["timestamp_s"]
+    if review_queue(events, scores, origin) != load("events/review_queue.json"):
+        raise ValueError("Review queue differs from the event ledger")
     video = run/"events/annotated_tracking.mp4"
-    rendered_frames = None
+    rendered_frames = maximum_error_s = None
     if video.exists():
+        rendered_frames, maximum_error_s = 0, 0.
         with av.open(str(video)) as stream:
-            rendered_frames = sum(1 for _ in stream.decode(video=0))
-        if rendered_frames != len(native):
-            raise ValueError("Annotated video frame count differs from the source interval")
+            video_stream = stream.streams.video[0]
+            tolerance_s = float(video_stream.time_base) + 1e-9
+            for row, frame in zip(timing, stream.decode(video=0), strict=True):
+                if frame.time is None:
+                    raise ValueError("Annotated video frame has no playback timestamp")
+                error = abs(frame.time - (row["timestamp_s"] - origin))
+                if error > tolerance_s:
+                    raise ValueError(f"Annotated playback timestamp differs at native frame {row['frame_id']}")
+                maximum_error_s = max(maximum_error_s, error)
+                rendered_frames += 1
     return dict(native_frames=len(native), rendered_frames=rendered_frames,
+                maximum_playback_timestamp_error_s=maximum_error_s,
                 duration_s=timing[-1]["timestamp_s"] - timing[0]["timestamp_s"],
                 event_status=dict(Counter(e["status"] for e in events)), box_score_matches_events=True)
 
