@@ -57,6 +57,11 @@ class BasketballRunTests(unittest.TestCase):
             self.assertEqual((events[-1]["event_type"], events[-1]["pass_event_id"],
                               events[-1]["shot_event_id"]), ("ASSIST", "E0001", "E0002"))
             self.assertEqual(score["review_event_ids"], [events[-1]["event_id"]])
+            item, = json.loads((root/"oracle"/"review_queue.json").read_text())
+            self.assertEqual(item["event_id"], events[-1]["event_id"])
+            self.assertEqual(item["linked_event_ids"], ["E0002", "E0001"])
+            self.assertEqual(item["reason"], "candidate")
+            self.assertEqual(item["clip_start_s"], 0)
             self.assertEqual(score["teams"], [dict(team="A", passes=1, passes_received=1, shot_attempts=2,
                                                   made=1, missed=1, points=3, makes_without_point_value=0,
                                                   field_goals_made=1, field_goals_attempted=1,

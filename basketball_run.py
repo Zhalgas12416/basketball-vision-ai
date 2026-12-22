@@ -243,6 +243,30 @@ def apply_context_reviews(events, rows, reviews):
                                  for f in sorted(frames))
 
 
+def review_queue(events, scores, video_start_s):
+    """Create a local review index with offsets into the exported clip."""
+    pending = set(scores["review_event_ids"])
+    unattributed = set(scores["unattributed_event_ids"])
+    items = []
+    for event in events:
+        event_id = event["event_id"]
+        if event_id not in pending and event_id not in unattributed:
+            continue
+        reason = ("candidate" if event["status"] == "REVIEW" else
+                  "player_unattributed" if event_id in unattributed else "incomplete_attribution")
+        items.append(dict(
+            event_id=event_id, event_type=event["event_type"], reason=reason,
+            start_frame_id=event["start_frame_id"], end_frame_id=event["end_frame_id"],
+            timestamp_s=event["timestamp_s"], end_timestamp_s=event["end_timestamp_s"],
+            clip_start_s=round(event["timestamp_s"] - video_start_s, 9),
+            clip_end_s=round(event["end_timestamp_s"] - video_start_s, 9),
+            player_id=event["player_id"], team=event["team"], outcome=event["outcome"],
+            linked_event_ids=[event[key] for key in ("shot_event_id", "pass_event_id") if key in event],
+            evidence=event["evidence"],
+        ))
+    return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
+
+
 def write_csv(path, rows, fields):
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
@@ -285,7 +309,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     events.extend(assists)
     apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") != "SHOT_ATTEMPT"])
     scores = box_scores(events)
-    summary = dict(input_mode="oracle" if oracle else "automatic", frames=len(observed),
+    queue = review_queue(events, scores, observed[0]["timestamp_s"])
+    summary = dict(review_queue_items=len(queue), input_mode="oracle" if oracle else "automatic", frames=len(observed),
                    reviewed_events=sum(e["input_mode"] == "reviewed" for e in events),
                    possession_coverage=Counter(r["possession_status"] for r in observed),
                    event_status=Counter(e["status"] for e in events),
@@ -293,7 +318,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                    ball_observed_frames=sum(r.get("ball_u") is not None for r in evidence),
                    confirmed_points=sum(r["points"] for r in scores["teams"]))
     output.mkdir(parents=True, exist_ok=False)
-    for name, value in (("events.json", events), ("box_score.json", scores), ("summary.json", summary)):
+    for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
     write_csv(output/"team_box_score.csv", scores["teams"], ("team", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
