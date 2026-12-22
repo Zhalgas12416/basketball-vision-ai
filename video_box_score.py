@@ -1,6 +1,7 @@
 """Run fixed-camera basketball analytics from a local video and court geometry."""
 
 import argparse
+from collections import Counter
 from hashlib import file_digest
 import json
 from math import isfinite
@@ -17,7 +18,7 @@ from configs import config, trajectory as cfg
 from experimental_pipeline import run as perceive
 from geometry.calibration import fit_calibration
 from geometry.trajectory import reconstruct
-from timeline_run import arrays, assemble, join_experimental, write_csv
+from timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
 
 
 def export_timeline(perception, model, destination):
@@ -30,7 +31,14 @@ def export_timeline(perception, model, destination):
     for name, rows in (("timeline", timeline), ("players", players), ("ball_trajectory", balls)):
         pq.write_table(pa.Table.from_pylist(rows), destination/(name+".parquet"))
     write_csv(destination/"unified_timeline.csv", flat)
-    metrics = dict(frames=len(timeline), raw_ball_frames=int(np.isfinite(coordinates[:, 0]).sum()),
+    named = [p for p in players if p["persistent_id"] is not None]
+    claims = Counter((p["frame_id"], p["persistent_id"].split("-")[0]) for p in named)
+    identity = dict(projected_player_rows=len(players), persistent_player_rows=len(named),
+                    temporary_player_rows=len(players) - len(named),
+                    same_frame_duplicate_claims=sum(n - 1 for n in claims.values()))
+    metrics = dict(frames=len(timeline), identity=identity,
+                   duration_s=float(times[-1] - times[0]),
+                   reconstructed_ball_frames=int(np.isfinite(result["xy"][:, 0]).sum()), raw_ball_frames=int(np.isfinite(coordinates[:, 0]).sum()),
                    accepted_ball_frames=int(result["accepted"].sum()),
                    calibration=model, trajectory_options=cfg.DEFAULTS)
     (destination/"trajectory_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
@@ -83,6 +91,7 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
 
     out.mkdir(parents=True, exist_ok=False)
     perception, analytics, events = out/"perception", out/"analytics", out/"events"
+    perception_start = perf_counter()
     if perception_cache is None:
         capture = perceive(video, policy, perception, ref["timestamp_s"], end, .8,
                            jerseys=True, bridge_gaps=True, jersey_read_spacing=.06, guarded_readers=True,
@@ -91,17 +100,25 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         (perception/"calibration.json").write_text(json.dumps(model, indent=2), encoding="utf-8")
     else:
         perception = perception_cache
+    analytics_start = perf_counter()
     projection = export_timeline(perception, model, analytics)
     if projection["frames"] != capture["frames"]:
         raise ValueError("Perception frame count differs from the exported native timeline")
+    event_start = perf_counter()
     result = export_events(analytics, events, hoop, video=video if render else None,
                            reviewed_events=reviewed_events)
+    finished = perf_counter()
+    timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
+                   analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
     summary = dict(video_sha256=capture["video_sha256"], policy_sha256=capture["policy_sha256"],
-                   frames=projection["frames"], ball_sources=capture["ball_sources"],
+                   frames=projection["frames"], duration_s=projection["duration_s"],
+                   identity=projection["identity"], timings_s=timings,
+                   peak_rss_mib=peak_memory(), device="CPU", cuda_allocated_mib=0,
+                   reconstructed_ball_frames=projection["reconstructed_ball_frames"], ball_sources=capture["ball_sources"],
                    raw_ball_frames=projection["raw_ball_frames"],
                    accepted_ball_frames=projection["accepted_ball_frames"],
                    specialist=counts if perception_cache is None else None,
-                   perception_reused=perception_cache is not None, events=result, elapsed_s=perf_counter()-start)
+                   perception_reused=perception_cache is not None, events=result, elapsed_s=finished-start)
     (out/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
