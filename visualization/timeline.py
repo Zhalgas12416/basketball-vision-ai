@@ -44,6 +44,8 @@ def _panel(frame, players, ball, ref, ellipse):
     label(28, 87, f"{frame['timestamp_s']:.3f} s", size=40)
     label(28, 146, "Possession", MUTED)
     label(452, 146, f"{frame['state']}   {frame['controller'] or '-'}", anchor="rm")
+    if frame.get("possession_status"):
+        label(28, 174, frame["possession_status"].replace("_", " ").title(), TRACK, 14)
     draw.line((28, 184, 452, 184), GRID)
     label(28, 217, "BALL   /   SOURCE PIXELS", MUTED, 17)
     for i, (name, xy, color) in enumerate((
@@ -203,7 +205,7 @@ def _plots(out, balls, labels):
     plot("error_vs_labels.png", "Ball center error on labeled frames", [("Distance (px)", errors)])
 
 
-def render(video, out, frames, players, balls, ref, labels):
+def render(video, out, frames, players, balls, ref, labels, *, events=()):
     """Encode the contiguous interval using original PTS relative to its first frame."""
     if not frames or len(frames) != len(balls):
         raise ValueError("Expected one ball row per frame")
@@ -216,6 +218,9 @@ def render(video, out, frames, players, balls, ref, labels):
     out.mkdir(parents=True, exist_ok=True)
     path = out / "annotated_tracking.mp4"
     trail = deque()
+    ordered = iter(sorted(events, key=lambda e: e["end_frame_id"]))
+    next_event = next(ordered, None)
+    latest_event = None
     with av.open(str(video)) as src, av.open(str(path), "w") as dst:
         stream = src.streams.video[0]
         stream.codec_context.thread_type = "AUTO"
@@ -246,6 +251,16 @@ def render(video, out, frames, players, balls, ref, labels):
                 if row["frame_id"] != index or not isclose(row["timestamp_s"], t, abs_tol=1e-6):
                     raise ValueError(f"Source frame or timestamp mismatch at {index}")
             rgb = _overlay(source, frame, grouped[index], ball, ref, trail)
+            while next_event is not None and next_event["end_frame_id"] <= index:
+                latest_event = next_event
+                next_event = next(ordered, None)
+            if latest_event and t - latest_event["end_timestamp_s"] <= 1.7:
+                event = latest_event
+                caption = f"{event['event_id']}  {event['event_type'].replace('_', ' ')}  {event['status']}"
+                if event["outcome"]:
+                    caption += f"  {event['outcome']}"
+                cv2.rectangle(rgb, (25, 20), (860, 61), (16, 34, 49), -1)
+                cv2.putText(rgb, caption, (36, 49), 0, .75, (246, 248, 250), 2, cv2.LINE_AA)
             result = av.VideoFrame.from_ndarray(rgb, format="rgb24")
             result.time_base = CLOCK
             result.pts = round((t - frames[0]["timestamp_s"]) / CLOCK)

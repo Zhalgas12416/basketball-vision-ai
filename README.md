@@ -566,6 +566,31 @@ referee only on a unique, high-overlap native box at the matching frame
 and timestamp. It preserves projected players and records applied exclusions
 in `reference_role_veto`.
 
+## Experimental basketball events and box score
+
+Export an event log and preliminary player and team totals from a saved
+court and possession timeline. Supply the rim rectangle in native pixels
+for shot review and the original video for the annotated overlay.
+
+```powershell
+& $python basketball_run.py --analytics $analytics --out $events --hoop $left $top $right $bottom --video $video
+```
+
+The possession CSV distinguishes fresh control with a persistent or temporary
+ID, contested states, unknown states and no control. Only accepted raw ball
+observations contribute event evidence. The event log includes native frame
+IDs, timestamps, the actor when available, and supporting ball coordinates.
+One-camera shot hypotheses go to review. Confirmed pass counts require a
+continuous observed same-team transfer. Points require a confirmed make
+with an explicit point value.
+
+Use `--oracle` to replay an independent JSON frame list with the same
+frame_id and timestamp_s as the native timeline. Each row supplies state,
+controller, controller_team, ball_u and ball_v. Supply shot_outcome and,
+when known, point_value on the release frame. Unknown values can be null.
+Review events do not contribute to the box score. Uncertainty and evidence
+coverage are reported alongside the counts.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached

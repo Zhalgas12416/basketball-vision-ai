@@ -1,0 +1,194 @@
+"""Recognize clip-local basketball events from aligned, observed ball evidence.
+
+Coordinates use native image pixels. Confidence is a heuristic evidence score.
+A single-camera rim crossing suggests an outcome and remains reviewable.
+"""
+from math import hypot, isfinite
+
+from configs import config
+
+
+FLIGHT_STATES = {"IN_FLIGHT", "UNASSIGNED", "FREE"}
+CONTROL_STATES = {"PLAYER_CONTROL", "CONFIRMED_IDENTITY", "CONFIRMED_PLAYER"}
+SHOT_MAX_S = 2.5
+
+
+def _point(frame):
+    u, v = frame.get("ball_u"), frame.get("ball_v")
+    if u is None or v is None:
+        return None
+    if not isfinite(u) or not isfinite(v):
+        raise ValueError("Observed ball coordinates must be finite")
+    return u, v
+
+
+def _evidence(frame, kind):
+    return dict(kind=kind, frame_id=frame["frame_id"], timestamp_s=frame["timestamp_s"],
+                ball_u=frame.get("ball_u"), ball_v=frame.get("ball_v"))
+
+
+def _event(kind, start, end, *, status, confidence, evidence, recipient=None, outcome=None, points=None):
+    return dict(event_type=kind, status=status, timestamp_s=start["timestamp_s"],
+                end_timestamp_s=end["timestamp_s"], start_frame_id=start["frame_id"],
+                end_frame_id=end["frame_id"], player_id=start["controller"],
+                recipient_id=recipient, team=start.get("controller_team"),
+                confidence=confidence, outcome=outcome, points=points, evidence=evidence)
+
+
+def _control(frame):
+    return frame.get("controller") if frame["state"] in CONTROL_STATES and _point(frame) else None
+
+
+def _pass(start, flight, end):
+    if (sum(frame["state"] in FLIGHT_STATES for frame in flight) < config.PASS_MIN_FLIGHT_FRAMES
+            or end["timestamp_s"] - start["timestamp_s"] > config.PASS_MAX_S
+            or not _control(end) or _control(end) == _control(start)):
+        return None
+    team = start.get("controller_team")
+    if not team or team != end.get("controller_team"):
+        return None
+
+    begin, finish = _point(start), _point(end)
+    travelled = hypot(finish[0] - begin[0], finish[1] - begin[1])
+    # Distinguish a tracked flight from detector jitter or a stationary handoff.
+    if travelled < 20:
+        return None
+    path = [begin, *map(_point, flight), finish]
+    step_sum = sum(hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]))
+    middle = any(.2 * travelled <= hypot(p[0] - begin[0], p[1] - begin[1]) <= .8 * travelled
+                 for p in path[1:-1])
+    if not middle or step_sum > 1.5 * travelled:
+        return None
+    return _event("PASS", start, end, status="CONFIRMED", confidence=.8,
+                  recipient=end["controller"],
+                  evidence=[_evidence(start, "release"),
+                            *(_evidence(f, "observed_flight" if f["state"] in FLIGHT_STATES else "receipt_pending")
+                              for f in flight),
+                            _evidence(end, "receipt")])
+
+
+def _shot(start, flight, hoop):
+    flight = [frame for frame in flight if frame["state"] in FLIGHT_STATES]
+    if hoop is None or len(flight) < 2:
+        return None
+    left, top, right, bottom = hoop
+    rim = (top + bottom) / 2
+    width = right - left
+    center = (left + right) / 2
+    launch = _point(start)
+    arch = [f for f in flight if _point(f)[1] <= rim - .35 * width
+            and abs(_point(f)[0] - center) <= 1.5 * width
+            and launch[1] - _point(f)[1] >= .65 * width]
+    if not arch:
+        return None
+    apex = min(arch, key=lambda f: _point(f)[1])
+    descent = [f for f in flight if f["timestamp_s"] >= apex["timestamp_s"]]
+    outcome = "UNKNOWN"
+    last = flight[-1]
+    evidence = [_evidence(start, "release"), _evidence(apex, "observed_apex")]
+    for above, below in zip(descent, descent[1:]):
+        x1, y1 = _point(above)
+        x2, y2 = _point(below)
+        if not y1 < rim <= y2:
+            continue
+        cross_x = x1 + (x2 - x1) * (rim - y1) / (y2 - y1)
+        if left + .12 * width <= cross_x <= right - .12 * width:
+            outcome = "MADE"
+        elif .25 * width <= abs(cross_x - center) - width / 2 <= 1.5 * width:
+            outcome = "MISSED"
+        evidence += [_evidence(above, "before_rim_height"), _evidence(below, "after_rim_height")]
+        last = below
+        break
+
+    # Oracle inputs may supply an independently labeled outcome at release.
+    # Normal pipeline inputs omit both annotation fields.
+    oracle_outcome = start.get("shot_outcome")
+    verified = oracle_outcome in ("MADE", "MISSED") and oracle_outcome == outcome
+    points = start.get("point_value") if verified and outcome == "MADE" else None
+    if points not in (1, 2, 3) or isinstance(points, bool):
+        points = None
+    if verified:
+        evidence.append(_evidence(start, "matching_annotated_outcome"))
+    return _event("SHOT_ATTEMPT", start, last, status="CONFIRMED" if verified else "REVIEW",
+                  confidence=.9 if verified else .55 if outcome != "UNKNOWN" else .35,
+                  outcome=outcome, points=points, evidence=evidence)
+
+
+def recognize_events(frames, hoop=None):
+    """Yield events from ordered frame mappings and one optional native rim box.
+
+    Supply observed ball_u/ball_v only. Missing, contested and temporally
+    discontinuous observations break the flight. A completed shot-shaped
+    flight takes precedence over labeling a nearby recovery as a pass.
+    """
+    if hoop is not None:
+        if len(hoop) != 4 or not all(map(isfinite, hoop)) or hoop[2] <= hoop[0] or hoop[3] <= hoop[1]:
+            raise ValueError("Expected a nonempty native rim box (left, top, right, bottom)")
+    start = preceding = None
+    flight = []
+    for frame in frames:
+        now = frame["timestamp_s"]
+        if not isfinite(now) or (preceding is not None and
+                (now <= preceding["timestamp_s"] or frame["frame_id"] <= preceding["frame_id"])):
+            raise ValueError("Events require increasing frame IDs and timestamps")
+        observed = _point(frame)
+        control = _control(frame)
+        pause = preceding is not None and now - preceding["timestamp_s"] > config.CONTROL_MAX_STEP_S
+        in_flight = frame["state"] in FLIGHT_STATES
+        pending_receipt = bool(flight) and frame["state"] == "PENDING"
+        if start is not None and (pause or control or not observed or not (in_flight or pending_receipt)
+                                  or now - start["timestamp_s"] > SHOT_MAX_S):
+            shot = _shot(start, flight, hoop)
+            event = shot
+            if event is None and not pause and control:
+                event = _pass(start, flight, frame)
+            if event:
+                yield event
+            start, flight = None, []
+        if control:
+            start = frame
+        elif start is not None:
+            flight.append(frame)
+        preceding = frame
+    if start is not None:
+        event = _shot(start, flight, hoop)
+        if event:
+            yield event
+
+def review_rim_approaches(frames, hoop, attributed_events):
+    """Send clear observed rim approaches with unknown release to video review."""
+    if hoop is None:
+        return
+    left, top, right, bottom = hoop
+    width = right - left
+    center, rim = (left + right) / 2, (top + bottom) / 2
+    supported = []
+    reported = False
+    for frame in frames:
+        point = _point(frame)
+        if _control(frame) or (point is not None and
+                (abs(point[0] - center) > 2.5 * width or point[1] > rim + 1.5 * width)):
+            reported = False
+        if reported:
+            continue
+        close = (point is not None and frame["state"] in FLIGHT_STATES
+                 and abs(point[0] - center) <= 1.5 * width
+                 and rim - 3 * width <= point[1] <= rim + .3 * width)
+        if not close:
+            supported.clear()
+            continue
+        if supported and frame["timestamp_s"] - supported[-1]["timestamp_s"] > config.CONTROL_MAX_STEP_S:
+            supported.clear()
+        supported.append(frame)
+        if len(supported) < 6 or point[1] < rim - .40 * width:
+            continue
+        apex = min(supported, key=lambda row: _point(row)[1])
+        if point[1] - _point(apex)[1] < .65 * width:
+            continue
+        first, last = apex["frame_id"], frame["frame_id"]
+        if not any(e["start_frame_id"] <= last and e["end_frame_id"] >= first for e in attributed_events):
+            yield _event("SHOT_ATTEMPT", dict(apex, controller=None, controller_team=None), frame,
+                         status="REVIEW", confidence=.35, outcome="UNKNOWN",
+                         evidence=[_evidence(apex, "unattributed_apex"), _evidence(frame, "near_rim")])
+        reported = True
+        supported.clear()

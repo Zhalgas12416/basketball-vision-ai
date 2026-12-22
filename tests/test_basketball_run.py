@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from basketball_run import possession_rows, run
+
+
+class BasketballRunTests(unittest.TestCase):
+    def test_uncertainty_disallows_grace_and_unresolved_actor_in_counted_events(self):
+        states = ["PLAYER_CONTROL", "PLAYER_CONTROL", "CONTROL_GRACE", "CONTESTED", "MISSING", "UNASSIGNED"]
+        timeline = [dict(clip_id="game", frame_id=i, timestamp_s=i*.04, state=s, controller=pid)
+                    for i, (s, pid) in enumerate(zip(states, ["A#2", "D2", "A#2", None, None, None]))]
+        players = [dict(clip_id="game", frame_id=i, player_id=pid, persistent_id=stable, temp_track_id="D2", team="A")
+                   for i, (pid, stable) in enumerate([("A#2", "A#2"), ("D2", None), ("A#2", "A#2")])]
+        ball = [dict(**{k: row[k] for k in ("clip_id", "frame_id", "timestamp_s")},
+                     accepted=i != 2, raw_u=12., raw_v=24.) for i, row in enumerate(timeline)]
+        result = possession_rows(timeline, players, ball)
+        self.assertEqual([row["possession_status"] for row in result],
+                         ["CONFIRMED_IDENTITY", "TEMPORARY_IDENTITY", "UNKNOWN", "CONTESTED", "UNKNOWN", "NO_CONTROL"])
+        self.assertEqual([row["controller"] for row in result], ["A#2", None, None, None, None, None])
+        self.assertIsNone(result[2]["ball_u"])
+
+    def test_oracle_exports_a_pass_make_and_miss_with_traceable_points(self):
+        points = [(10, 40), (28, 38), (47, 39), (63, 41),
+                  (53, 48), (84, 22), (92, 10), (100, 17), (101, 27), None,
+                  (50, 48), (85, 24), (96, 10), (122, 18), (128, 27), None]
+        actors = {0: "A#1", 3: "A#2", 4: "A#2", 10: "A#1"}
+        timeline, balls, players, oracle = [], [], [], []
+        for i, point in enumerate(points):
+            frame = dict(clip_id="game", frame_id=i, timestamp_s=i*.04)
+            actor = actors.get(i)
+            state = "PLAYER_CONTROL" if actor else "IN_FLIGHT" if point else "MISSING"
+            u, v = point or (None, None)
+            timeline.append(dict(**frame, controller=actor, state=state))
+            balls.append(dict(**frame, accepted=bool(point), raw_u=u, raw_v=v))
+            if actor:
+                players.append(dict(**frame, player_id=actor, persistent_id=actor, temp_track_id=actor, team="A"))
+            oracle.append(dict(**frame, controller=actor, controller_team="A" if actor else None, state=state,
+                               ball_u=u, ball_v=v, shot_outcome={4: "MADE", 10: "MISSED"}.get(i),
+                               point_value=3 if i == 4 else None))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, rows in (("timeline", timeline), ("players", players), ("ball_trajectory", balls)):
+                pq.write_table(pa.Table.from_pylist(rows), root/(name+".parquet"))
+            reference = root/"oracle.json"
+            reference.write_text(json.dumps(oracle), encoding="utf-8")
+            hoop = (90, 18, 110, 22)
+            run(root, root/"oracle", hoop, reference)
+            score = json.loads((root/"oracle"/"box_score.json").read_text())
+            events = json.loads((root/"oracle"/"events.json").read_text())
+            self.assertEqual([e["status"] for e in events], ["CONFIRMED"]*3)
+            self.assertTrue(all(e["evidence"] and e["input_mode"]=="oracle" for e in events))
+            self.assertEqual(score["teams"], [dict(team="A", passes=1, passes_received=1, shot_attempts=2,
+                                                  made=1, missed=1, points=3, makes_without_point_value=0)])
+            run(root, root/"automatic", hoop)
+            automatic = json.loads((root/"automatic"/"box_score.json").read_text())
+            self.assertEqual(automatic["teams"][0]["points"], 0)
+            self.assertEqual(len(automatic["review_event_ids"]), 2)

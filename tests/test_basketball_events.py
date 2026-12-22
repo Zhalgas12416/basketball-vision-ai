@@ -1,0 +1,70 @@
+import unittest
+
+from events.basketball_events import recognize_events
+
+
+def sample(i, ball, controller=None, state=None, **extra):
+    u, v = ball or (None, None)
+    return dict(frame_id=100+i, timestamp_s=10+i*.04, controller=controller,
+                controller_team=controller.split("#")[0] if controller else None, ball_u=u, ball_v=v,
+                state=state or ("PLAYER_CONTROL" if controller else "IN_FLIGHT"), **extra)
+
+
+class BasketballEventsTests(unittest.TestCase):
+    def test_observed_teammate_transfer_confirms_pass(self):
+        frames = [sample(0, (10, 40), "A#1"), sample(1, (28, 38)),
+                  sample(2, (47, 39)), sample(3, (63, 41), "A#2")]
+        event, = recognize_events(frames)
+        self.assertEqual((event["event_type"], event["status"]), ("PASS", "CONFIRMED"))
+        self.assertEqual((event["player_id"], event["recipient_id"]), ("A#1", "A#2"))
+        self.assertEqual([r["frame_id"] for r in event["evidence"]], [100, 101, 102, 103])
+
+    def test_missing_contested_and_opponent_transfers_are_not_passes(self):
+        release = sample(0, (10, 40), "A#1")
+        receive = sample(3, (63, 41), "A#2")
+        for middle, end in (
+            ([sample(1, None), sample(2, (49, 38))], receive),
+            ([sample(1, (29, 38), state="CONTESTED"), sample(2, (49, 38))], receive),
+            ([sample(1, (29, 38)), sample(2, (49, 38))], sample(3, (63, 41), "B#2")),
+        ):
+            with self.subTest(middle=middle, end=end):
+                self.assertEqual(list(recognize_events([release, *middle, end])), [])
+
+    def test_rim_crossing_is_review_unless_corroborated_by_oracle(self):
+        flight = [sample(1, (84, 22)), sample(2, (92, 10)), sample(3, (100, 17)),
+                  sample(4, (101, 27)), sample(5, None, state="MISSING")]
+        for evidence, status, points in (
+            ({}, "REVIEW", None),
+            ({"shot_outcome": "MADE", "point_value": 3}, "CONFIRMED", 3),
+            ({"shot_outcome": "MADE"}, "CONFIRMED", None),
+            ({"shot_outcome": "MISSED", "point_value": 2}, "REVIEW", None),
+        ):
+            with self.subTest(evidence=evidence):
+                event, = recognize_events([sample(0, (53, 48), "A#7", **evidence), *flight],
+                                          hoop=(90, 18, 110, 22))
+                self.assertEqual((event["event_type"], event["status"], event["outcome"], event["points"]),
+                                 ("SHOT_ATTEMPT", status, "MADE", points))
+                self.assertEqual(event["end_frame_id"], 104)
+
+    def test_miss_and_unknown_shots_do_not_become_confirmed_points(self):
+        release = sample(0, (50, 48), "A#7")
+        approach = [sample(1, (85, 24)), sample(2, (96, 10))]
+        for flight, outcome in (([sample(3, (122, 18)), sample(4, (128, 27))], "MISSED"),
+                                ([sample(3, None, state="MISSING")], "UNKNOWN")):
+            with self.subTest(outcome=outcome):
+                event, = recognize_events([release, *approach, *flight], hoop=(90, 18, 110, 22))
+                self.assertEqual((event["status"], event["outcome"], event["points"]), ("REVIEW", outcome, None))
+
+    def test_late_receiver_does_not_bridge_timestamp_gap(self):
+        frames = [sample(0, (10, 40), "A#1"), sample(1, (29, 38)),
+                  sample(2, (49, 38)), sample(10, (63, 41), "A#2")]
+        self.assertEqual(list(recognize_events(frames)), [])
+
+    def test_pending_receipt_only_preserves_already_observed_flight(self):
+        first = sample(0, (10, 40), "A#1")
+        pending = sample(3, (59, 41), state="PENDING")
+        last = sample(4, (63, 41), "A#2")
+        flight = [sample(1, (28, 38)), sample(2, (47, 39))]
+        event, = recognize_events([first, *flight, pending, last])
+        self.assertEqual(event["evidence"][-2]["kind"], "receipt_pending")
+        self.assertEqual(list(recognize_events([first, pending, last])), [])
