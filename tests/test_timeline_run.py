@@ -91,6 +91,14 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(gated[0][0][0].label, "referee")
             self.assertEqual(positions, [dict(players[0], possession_role_veto=True)])
 
+            for conflicting_team, expected_team in (("AMBIGUOUS", None), ("B", "B")):
+                conflict = dict(row, team=conflicting_team, temp_track_id="D3")
+                pq.write_table(pa.Table.from_pylist([row, conflict]), path/"team_timeline.parquet")
+                seq, positions, teams = join_experimental(path, path, model)
+                self.assertEqual([p.temp_track_id for p in seq[0][0]], ["A#8", "D3"])
+                self.assertIsNone(positions[1]["persistent_id"])
+                self.assertEqual(teams, {"A#8": "A", "D3": expected_team})
+
             duplicate = dict(row, temp_track_id="D3")
             pq.write_table(pa.Table.from_pylist([row, duplicate]), path/"team_timeline.parquet")
             with self.assertRaisesRegex(ValueError, "Duplicate experimental player identity"):

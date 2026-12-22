@@ -114,9 +114,12 @@ def join(run, ball_run, model, roles=None):
         raise ValueError("Unmatched player identity rows")
     return sequence, players, teams
 
+PERSISTENT_ID = re.compile(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?")
+
+
 def project_player(person, ball, model, track, segment, team, teams):
     pid = person.temp_track_id
-    match = re.fullmatch(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?", pid)
+    match = PERSISTENT_ID.fullmatch(pid)
     if match and match[1] != team:
         raise ValueError("Stitched team mismatch")
     if pid not in teams:
@@ -203,6 +206,10 @@ def join_experimental(run, ball_run, model, *, role_video=None, roles=None, role
                                           row["original_source"], temp_track_id=track))
                 continue
             pid = row.get("player_id") or track
+            match = PERSISTENT_ID.fullmatch(pid)
+            if match and match[1] != team:
+                # Offline recovery can span a frame without supporting team evidence.
+                pid = track
             if pid in seen_ids:
                 raise ValueError(f"Duplicate experimental player identity at frame {fid}")
             seen_ids.add(pid)
