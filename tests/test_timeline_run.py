@@ -6,8 +6,11 @@ from unittest.mock import patch
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from PIL import Image
 
 from adapters.base_tracker import Observation
+from adapters.video import VideoFrame
+from identification.lower_leg_role import lower_leg_vetoes
 from timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, write_csv
 
 
@@ -83,6 +86,11 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(teams, {"A#8": "A"})
             self.assertEqual((players[0]["X"], players[0]["Y"]), (30., 110.))
 
+            with patch("timeline_run.lower_leg_vetoes", return_value={(0, "D1")}):
+                gated, positions, _ = join_experimental(path, path, model, role_video=path)
+            self.assertEqual(gated[0][0][0].label, "referee")
+            self.assertEqual(positions, [dict(players[0], possession_role_veto=True)])
+
             duplicate = dict(row, temp_track_id="D3")
             pq.write_table(pa.Table.from_pylist([row, duplicate]), path/"team_timeline.parquet")
             with self.assertRaisesRegex(ValueError, "Duplicate experimental player identity"):
@@ -91,3 +99,16 @@ class TimelineTests(unittest.TestCase):
             pq.write_table(pa.Table.from_pylist([dict(metadata, timestamp_s=.1)]), path/"frames.parquet")
             with self.assertRaisesRegex(ValueError, "matching native frame"):
                 join_experimental(path, path, model)
+
+    def test_lower_leg_gate_uses_past_samples_and_resets_after_track_gap(self):
+        size = 100
+        metadata = {i: dict(timestamp_s=i/60, width=size, height=size) for i in range(65)}
+        actor = dict(clip_id="clip", temp_track_id="D1", box=(0, 0, size, size), original_source="synthetic")
+        rows = {i: [dict(actor, timestamp_s=i/60)] if i <= 28 or i >= 52 else [] for i in metadata}
+        dark_legs = np.full((size, size, 3), 200, dtype=np.uint8)
+        dark_legs[68:81, 25:75] = 10
+        image = Image.fromarray(dark_legs)
+        frames = [VideoFrame(i, i/60, image) for i in range(0, 65, 4)]
+        with patch("identification.lower_leg_role.iter_frames", return_value=iter(frames)):
+            vetoes = lower_leg_vetoes(metadata, rows, Path("video"))
+        self.assertEqual(vetoes, {(i, "D1") for i in range(20, 29)})

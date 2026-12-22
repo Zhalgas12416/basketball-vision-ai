@@ -21,6 +21,7 @@ from events.possession import possessions
 from geometry.calibration import fit_calibration
 from geometry.court_homography import foot_points, project_points
 from geometry.trajectory import reconstruct
+from identification.lower_leg_role import lower_leg_vetoes
 from trajectory_evaluation import evaluate, synthetic
 
 
@@ -131,18 +132,19 @@ def project_player(person, ball, model, track, segment, team, teams):
                 inside_region=bool(left <= x <= right and bottom <= y <= top))
 
 
-def join_experimental(run, ball_run, model):
+def join_experimental(run, ball_run, model, *, role_video=None):
     """Join the complete ball interval to a covering experimental player run."""
     metadata = pq.read_table(run/"frames.parquet").to_pylist()
     frames = {f["frame_id"]: f for f in metadata}
-    if len(frames) != len(metadata):
-        raise ValueError("Duplicate experimental frame metadata")
+    if not frames or len(frames) != len(metadata):
+        raise ValueError("Empty or duplicate experimental frame metadata")
     by_frame = defaultdict(list)
     for row in pq.read_table(run/"team_timeline.parquet").to_pylist():
         frame = frames.get(row["frame_id"])
         if frame is None or not np.isclose(row["timestamp_s"], frame["timestamp_s"], rtol=0, atol=1e-6):
             raise ValueError("Experimental player row has no matching native frame")
         by_frame[row["frame_id"]].append(row)
+    vetoes = lower_leg_vetoes(frames, by_frame, role_video) if role_video else set()
     sequence, players, teams = [], [], {}
     ref = model["reference"]
     for _, ball in frame_groups(ball_run, ref):
@@ -177,7 +179,13 @@ def join_experimental(run, ball_run, model):
             person = Observation(ball.clip_id, fid, ball.timestamp_s, "player", box,
                                  row["original_source"], confidence=row["confidence_detector"],
                                  temp_track_id=pid)
-            players.append(project_player(person, ball, model, track, None, team if team in ("A", "B") else None, teams))
+            player = project_player(person, ball, model, track, None, team if team in ("A", "B") else None, teams)
+            if role_video:
+                vetoed = (fid, track) in vetoes
+                player["possession_role_veto"] = vetoed
+                if vetoed:
+                    person = replace(person, label="referee")
+            players.append(player)
             people.append(person)
         sequence.append((people, ball))
     if not sequence:
@@ -353,6 +361,9 @@ def process(args):
     start = perf_counter()
     experimental = getattr(args, "experimental_players", None)
     players_path = experimental or args.players
+    role_veto = getattr(args, "dark_lower_leg_veto", False)
+    if role_veto and (not experimental or not args.video):
+        raise ValueError("Dark lower-leg veto requires --experimental-players and --video")
     if experimental and args.roles:
         raise ValueError("Experimental player runs carry their own role decisions")
     model = calibration(args.ball if experimental else players_path, args.landmarks)
@@ -363,7 +374,8 @@ def process(args):
             with args.video.open("rb") as video:
                 if file_digest(video, "sha256").hexdigest() != saved["video_sha256"]:
                     raise ValueError("Render video differs from the experimental source")
-        sequence, players, teams = join_experimental(experimental, args.ball, model)
+        sequence, players, teams = join_experimental(experimental, args.ball, model,
+                                                     role_video=args.video if role_veto else None)
     else:
         sequence, players, teams = join(players_path, args.ball, model, args.roles)
     t, z = arrays(sequence)
@@ -435,6 +447,8 @@ def process(args):
     if experimental:
         report["player_cache"] = "experimental_offline"
         report["experimental_frames_outside_interval"] = pq.read_metadata(experimental/"frames.parquet").num_rows - len(t)
+    if role_veto:
+        report["dark_lower_leg_veto_rows"] = sum(p["possession_role_veto"] for p in players)
     if args.video:
         from visualization.timeline import render
         labels = {first+i: tuple(point) for i, point in enumerate(truth) if np.isfinite(point).all()}
@@ -453,6 +467,8 @@ if __name__ == "__main__":
                                help="experimental_pipeline.py result directory with role and optional jersey IDs")
     for arg in ("ball", "out", "labels", "landmarks", "roles", "video"):
         parser.add_argument("--"+arg, type=Path, required=arg in ("ball", "out", "labels"))
+    parser.add_argument("--dark-lower-leg-veto", action="store_true",
+                        help="screen sustained dark lower legs for experimental possession only")
     parser.add_argument("--compare", nargs="*", type=Path, default=[])
     parser.add_argument("--split", type=int, required=True)
     parser.add_argument("--method", choices=cfg.METHODS, default="gap_ca")

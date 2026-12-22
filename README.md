@@ -550,6 +550,11 @@ The export uses retrospective IDs when available and retains temporary IDs
 otherwise. A row marked `NONPLAYER` can veto a nearby possession claim and
 is excluded from the player export. The integrated role policy still missed
 a referee on the continuous test, so its possession output remains experimental.
+For footage where officials wear dark full-length trousers, test the
+optional `--dark-lower-leg-veto --video $video` profile. It screens possession
+using recent lower-leg pixels, preserves the projected player rows and
+marks exclusions in `possession_role_veto`. This profile has been checked on
+one continuous recording.
 
 ## Optional player recovery and identity audit
 
