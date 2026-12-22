@@ -1,6 +1,6 @@
 import unittest
 
-from events.basketball_events import recognize_events
+from events.basketball_events import possession_transitions, recognize_events
 
 
 def sample(i, ball, controller=None, state=None, **extra):
@@ -11,6 +11,19 @@ def sample(i, ball, controller=None, state=None, **extra):
 
 
 class BasketballEventsTests(unittest.TestCase):
+    def test_possession_boundaries_require_observed_stable_control(self):
+        frames = [sample(0, (10, 40)), sample(1, (20, 40), "A#1"),
+                  sample(2, (30, 40), "A#1"), sample(3, (40, 40))]
+        acquired, released = possession_transitions(frames)
+        self.assertEqual((acquired["event_type"], acquired["start_frame_id"], acquired["player_id"]),
+                         ("POSSESSION_ACQUISITION", 101, "A#1"))
+        self.assertEqual((released["event_type"], released["start_frame_id"], released["player_id"]),
+                         ("POSSESSION_RELEASE", 102, "A#1"))
+        for replacement in (sample(2, None, "A#1"), sample(2, (30, 40), state="CONTESTED"),
+                            sample(2, (30, 40), "A#2")):
+            self.assertEqual(list(possession_transitions([*frames[:2], replacement, frames[3]])), [])
+        self.assertEqual(list(possession_transitions([*frames[:3], sample(9, (40, 40))])), [acquired])
+
     def test_observed_teammate_transfer_confirms_pass(self):
         frames = [sample(0, (10, 40), "A#1"), sample(1, (28, 38)),
                   sample(2, (47, 39)), sample(3, (63, 41), "A#2")]

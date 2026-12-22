@@ -53,13 +53,16 @@ class BasketballRunTests(unittest.TestCase):
             run(root, root/"oracle", hoop, reference)
             score = json.loads((root/"oracle"/"box_score.json").read_text())
             events = json.loads((root/"oracle"/"events.json").read_text())
-            self.assertEqual([e["status"] for e in events], ["CONFIRMED"]*3 + ["REVIEW"])
+            self.assertEqual([e["status"] for e in events].count("CONFIRMED"), 5)
+            self.assertEqual([e["event_type"] for e in events if e["event_type"].startswith("POSSESSION_")],
+                             ["POSSESSION_ACQUISITION", "POSSESSION_RELEASE"])
+            assist, = [e for e in events if e["event_type"] == "ASSIST"]
             self.assertTrue(all(e["evidence"] and e["input_mode"]=="oracle" for e in events))
-            self.assertEqual((events[-1]["event_type"], events[-1]["pass_event_id"],
-                              events[-1]["shot_event_id"]), ("ASSIST", "E0001", "E0002"))
-            self.assertEqual(score["review_event_ids"], [events[-1]["event_id"]])
+            self.assertEqual((assist["event_type"], assist["pass_event_id"],
+                              assist["shot_event_id"]), ("ASSIST", "E0001", "E0002"))
+            self.assertEqual(score["review_event_ids"], [assist["event_id"]])
             item, = json.loads((root/"oracle"/"review_queue.json").read_text())
-            self.assertEqual(item["event_id"], events[-1]["event_id"])
+            self.assertEqual(item["event_id"], assist["event_id"])
             self.assertEqual(item["linked_event_ids"], ["E0002", "E0001"])
             self.assertEqual(item["reason"], "candidate")
             self.assertEqual(item["clip_start_s"], 0)

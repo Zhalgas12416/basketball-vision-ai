@@ -10,7 +10,10 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from events.basketball_events import recognize_events, review_assists, review_rebounds, review_rim_approaches
+from events.basketball_events import (
+    POSSESSION_TRANSITIONS, possession_transitions, recognize_events, review_assists, review_rebounds,
+    review_rim_approaches,
+)
 
 
 STATE_LABELS = {
@@ -135,6 +138,8 @@ def box_scores(events):
                 credit(event_id, team, None, field, value)
                 if player is not None:
                     credit(event_id, team, player, field, value)
+        elif stat in POSSESSION_TRANSITIONS:
+            continue
         elif stat == "TURNOVER":
             if not player or not event.get("review_source"):
                 raise ValueError("Turnovers require reviewed attribution")
@@ -308,6 +313,11 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                      clip_id=observed[0]["clip_id"])
     events.extend(assists)
     apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") != "SHOT_ATTEMPT"])
+    for index, event in enumerate(possession_transitions(evidence), len(events) + 1):
+        event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
+                     clip_id=observed[0]["clip_id"])
+        events.append(event)
+    events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     scores = box_scores(events)
     queue = review_queue(events, scores, observed[0]["timestamp_s"])
     summary = dict(review_queue_items=len(queue), input_mode="oracle" if oracle else "automatic", frames=len(observed),

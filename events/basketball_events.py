@@ -114,6 +114,32 @@ def _shot(start, flight, hoop):
                   outcome=outcome, points=points, evidence=evidence)
 
 
+POSSESSION_TRANSITIONS = {"POSSESSION_ACQUISITION", "POSSESSION_RELEASE"}
+
+
+def possession_transitions(frames):
+    """Report directly observed boundaries of stable, named control."""
+    for first, middle, last in zip(frames, frames[1:], frames[2:]):
+        if (last["frame_id"] - first["frame_id"] != 2
+                or middle["frame_id"] - first["frame_id"] != 1
+                or max(middle["timestamp_s"] - first["timestamp_s"],
+                       last["timestamp_s"] - middle["timestamp_s"]) > config.CONTROL_MAX_STEP_S
+                or not all(_point(frame) is not None for frame in (first, middle, last))):
+            continue
+        owner = _control(middle)
+        if not owner or middle.get("controller_team") not in ("A", "B"):
+            continue
+        if first["state"] in FLIGHT_STATES and _control(last) == owner:
+            event = _event("POSSESSION_ACQUISITION", middle, middle, status="CONFIRMED", confidence=.8,
+                           evidence=[_evidence(first, "observed_uncontrolled_ball"),
+                                     _evidence(middle, "control_acquired"), _evidence(last, "control_retained")])
+            yield event
+        elif _control(first) == owner and last["state"] in FLIGHT_STATES:
+            yield _event("POSSESSION_RELEASE", middle, middle, status="CONFIRMED", confidence=.8,
+                         evidence=[_evidence(first, "prior_control"), _evidence(middle, "last_control"),
+                                   _evidence(last, "observed_uncontrolled_ball")])
+
+
 def recognize_events(frames, hoop=None):
     """Yield events from ordered frame mappings and one optional native rim box.
 

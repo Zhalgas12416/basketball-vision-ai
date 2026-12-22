@@ -623,7 +623,10 @@ ID, contested states, unknown states and no control. Only accepted raw ball
 observations contribute event evidence. The event log includes native frame
 IDs, timestamps, the actor when available, and supporting ball coordinates.
 One-camera shot hypotheses go to review. Confirmed pass counts require a
-continuous observed same-team transfer. Points require a confirmed make
+continuous observed same-team transfer. Possession acquisition and release
+require observed ball positions across a transition and two consecutive frames
+of named control. These events carry evidence and contribute no box-score counts.
+Points require a confirmed make
 with an explicit point value.
 
 Use `--oracle` to replay an independent JSON frame list with the same
