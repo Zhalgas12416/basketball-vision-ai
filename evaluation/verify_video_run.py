@@ -52,6 +52,26 @@ def check(run, perception_cache=None, source_video=None):
             raise ValueError(f"{name} differs from the native frame timeline")
     if len(native) != len(timing) or len(native) != summary["frames"]:
         raise ValueError("Native frame count mismatch")
+    if "moving_camera" in summary:
+        path = run/"analytics/camera_geometry.parquet"
+        camera = pq.read_table(path)
+        if (camera.schema.metadata or {}).get(b"video_sha256") != summary["video_sha256"].encode():
+            raise ValueError("Moving geometry belongs to a different source")
+        projected = {}
+        rims = 0
+        for row, frame in zip(camera.to_pylist(), timing, strict=True):
+            if row["frame_id"] != frame["frame_id"] or abs(row["timestamp_s"] - frame["timestamp_s"]) > 1e-6:
+                raise ValueError("Moving geometry differs from the native timeline")
+            projected[row["frame_id"]] = row["image_to_court"] is not None
+            rims += row["rim"] is not None
+            if not projected[row["frame_id"]] and row["rim"] is not None:
+                raise ValueError("Unregistered frame contains a rim")
+        metrics = dict(registered_frames=sum(projected.values()), visible_rim_frames=rims)
+        if summary["moving_camera"] != metrics:
+            raise ValueError("Moving geometry coverage differs from the report")
+        for row in pq.read_table(run/"analytics/players.parquet", columns=["frame_id","X","Y"]).to_pylist():
+            if not projected[row["frame_id"]] and (row["X"] is not None or row["Y"] is not None):
+                raise ValueError("Unregistered frame contains a projected player")
     events = load("events/events.json")
     ids = {e["event_id"] for e in events}
     origin = timing[0]["timestamp_s"]

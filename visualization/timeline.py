@@ -98,6 +98,9 @@ def _overlay(source, frame, players, ball, ref, trail):
     def pixel(u, v):
         return round(u * scale), round(v * scale)
 
+    if frame.get("moving_rim") is not None:
+        l, t, r, b = frame["moving_rim"]
+        cv2.rectangle(view, pixel(l, t), pixel(r, b), (247, 196, 94), 2, cv2.LINE_AA)
     for p in players:
         color = tuple(bytes.fromhex(TEAMS.get(p["team"], PAPER)[1:]))
         a, b = pixel(p["x1"], p["y1"]), pixel(p["x2"], p["y2"])

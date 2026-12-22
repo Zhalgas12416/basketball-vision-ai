@@ -117,7 +117,7 @@ def join(run, ball_run, model, roles=None):
 PERSISTENT_ID = re.compile(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?")
 
 
-def project_player(person, ball, model, track, segment, team, teams):
+def project_player(person, ball, model, track, segment, team, teams, geometry=None):
     pid = person.temp_track_id
     match = PERSISTENT_ID.fullmatch(pid)
     if match and match[1] != team:
@@ -128,15 +128,23 @@ def project_player(person, ball, model, track, segment, team, teams):
         teams[pid] = None
     x1, y1, x2, y2 = person.bbox_xyxy
     foot = foot_points([person.bbox_xyxy])
-    x, y = project_points(foot, model["image_to_court"])[0]
+    matrix = model["image_to_court"] if geometry is None else geometry["image_to_court"]
+    x = y = None
+    if geometry is None:
+        x, y = project_points(foot, matrix)[0]
+    elif matrix is not None:
+        matrix = np.reshape(matrix, (3, 3))
+        projected = matrix @ [*foot[0], 1.]
+        if np.isfinite(projected).all() and abs(projected[2]) > 1e-6:
+            x, y = (float(value/projected[2]) for value in projected[:2])
     ref = model["reference"]
     left, bottom, right, top = ref["region"]
     return dict(**key(ball), player_id=pid, temp_track_id=track, segment=segment, team=team,
                 persistent_id=pid if match else None, jersey=match[2] if match else None,
                 player_source=person.source, player_score=person.confidence,
                 x1=x1, y1=y1, x2=x2, y2=y2, foot_u=float(foot[0, 0]), foot_v=float(foot[0, 1]),
-                X=float(x), Y=float(y), units=ref["units"],
-                inside_region=bool(left <= x <= right and bottom <= y <= top))
+                X=None if x is None else float(x), Y=None if y is None else float(y), units=ref["units"],
+                inside_region=None if x is None else bool(left <= x <= right and bottom <= y <= top))
 
 
 def reference_role_vetoes(roles, reference_run, ref, frames, by_frame):
@@ -164,12 +172,19 @@ def reference_role_vetoes(roles, reference_run, ref, frames, by_frame):
     return vetoes
 
 
-def join_experimental(run, ball_run, model, *, role_video=None, roles=None, role_reference=None):
+def join_experimental(run, ball_run, model, *, role_video=None, roles=None, role_reference=None, camera=None):
     """Join the complete ball interval to a covering experimental player run."""
     metadata = pq.read_table(run/"frames.parquet").to_pylist()
     frames = {f["frame_id"]: f for f in metadata}
     if not frames or len(frames) != len(metadata):
         raise ValueError("Empty or duplicate experimental frame metadata")
+    moving = {}
+    if camera is not None:
+        for frame, row in zip(metadata, camera, strict=True):
+            if (frame["frame_id"] != row["frame_id"]
+                    or abs(frame["timestamp_s"] - row["timestamp_s"]) > 1e-6):
+                raise ValueError("Moving geometry differs from the native frame timeline")
+            moving[row["frame_id"]] = row
     by_frame = defaultdict(list)
     for row in pq.read_table(run/"team_timeline.parquet").to_pylist():
         frame = frames.get(row["frame_id"])
@@ -216,7 +231,8 @@ def join_experimental(run, ball_run, model, *, role_video=None, roles=None, role
             person = Observation(ball.clip_id, fid, ball.timestamp_s, "player", box,
                                  row["original_source"], confidence=row["confidence_detector"],
                                  temp_track_id=pid)
-            player = project_player(person, ball, model, track, None, team if team in ("A", "B") else None, teams)
+            player = project_player(person, ball, model, track, None, team if team in ("A", "B") else None,
+                                    teams, moving.get(fid))
             if role_video:
                 player["possession_role_veto"] = (fid, track) in vetoes
             if role_reference:

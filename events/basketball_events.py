@@ -23,8 +23,8 @@ def _point(frame):
 
 
 def _evidence(frame, kind):
-    return dict(kind=kind, frame_id=frame["frame_id"], timestamp_s=frame["timestamp_s"],
-                ball_u=frame.get("ball_u"), ball_v=frame.get("ball_v"))
+    u, v = frame.get("native_ball", (frame.get("ball_u"), frame.get("ball_v")))
+    return dict(kind=kind, frame_id=frame["frame_id"], timestamp_s=frame["timestamp_s"], ball_u=u, ball_v=v)
 
 
 def _event(kind, start, end, *, status, confidence, evidence, recipient=None, outcome=None, points=None):

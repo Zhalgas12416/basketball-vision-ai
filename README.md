@@ -610,6 +610,35 @@ report event status and credited team counts by event input mode in the
 event summary, and the video identifies reviewed events. The command does not infer
 court geometry or a shot point value from an uncalibrated video.
 
+### Opt-in moving-camera geometry
+
+For a stationary camera position that pans, prepare a JSON object with
+`registration_regions` (normalized rectangles on static venue features,
+excluding broadcast overlays), and `anchors`. Each anchor contains a unique
+`id`, a `court` landmark object in the fixed-camera format, and an optional
+native-pixel `rim` rectangle. Use the same physical court coordinates in all
+anchors. Include reference shots of both baskets and intermediate views.
+
+```powershell
+& $python -m geometry.moving_camera $video $anchors $geometry --start $start --end $end
+& $python video_box_score.py $video $landmarks $policy $result --end $end --camera-timeline $geometry --sparse-rim-review --render
+& $python -m evaluation.verify_video_run $result --video $video
+```
+
+The run landmark reference must be the first native frame of the exported
+geometry interval. The timeline is bound to the original video and aligned
+to native frame IDs and timestamps. Moving-camera runs use full-frame ball
+search. A failed registration leaves floor positions unavailable on that
+frame. Rims come from calibrated anchor views. Geometric shot review uses
+continuous evidence from one anchor at a time and keeps native evidence
+coordinates in the event ledger.
+
+The registration assumes that the camera mainly rotates in place. It uses
+static image correspondences, so translation, parallax, occlusion, cuts,
+or a poorly measured court anchor can prevent accurate projection. Treat
+the court map as experimental until it passes held-out floor landmark
+checks. The fixed-camera command continues to use its original geometry.
+
 ## Experimental basketball events and box score
 
 Export an event log and preliminary player and team totals from a saved

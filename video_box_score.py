@@ -6,6 +6,7 @@ from hashlib import file_digest
 import json
 from math import isfinite
 from pathlib import Path
+from shutil import copyfile
 from time import perf_counter
 
 import numpy as np
@@ -17,13 +18,14 @@ from basketball_run import run as export_events
 from configs import config, trajectory as cfg
 from experimental_pipeline import run as perceive
 from geometry.calibration import fit_calibration
+from geometry.moving_camera import load_camera_timeline
 from geometry.trajectory import reconstruct
 from timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
 
 
-def export_timeline(perception, model, destination, *, role_video=None):
+def export_timeline(perception, model, destination, *, role_video=None, camera=None):
     """Apply the fixed production-independent trajectory defaults without labels."""
-    sequence, players, teams = join_experimental(perception, perception, model, role_video=role_video)
+    sequence, players, teams = join_experimental(perception, perception, model, role_video=role_video, camera=camera)
     times, coordinates = arrays(sequence)
     result = reconstruct(times, coordinates, "gap_ca", **cfg.DEFAULTS)
     timeline, balls, flat = assemble(sequence, players, teams, coordinates, result)
@@ -61,12 +63,14 @@ def load_perception_cache(cache, video, policy, model, end):
 
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False):
+        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False, camera_timeline=None):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
     if end is not None and (not isfinite(end) or end - ref["timestamp_s"] <= .8):
         raise ValueError("Select a native interval longer than the 0.8-second team calibration")
+    if camera_timeline is not None and (hoop is not None or ball_roi is not None):
+        raise ValueError("Moving-camera runs require full-frame ball search and per-frame rims")
     width, height = ref["image_size"]
     for name, box in (("Rim", hoop), ("Ball search", ball_roi)):
         if box is not None and not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height):
@@ -102,13 +106,16 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
     else:
         perception = perception_cache
     analytics_start = perf_counter()
-    projection = export_timeline(perception, model, analytics,
-                                 role_video=video if dark_lower_leg_veto else None)
+    camera = load_camera_timeline(camera_timeline, capture, ref) if camera_timeline is not None else None
+    projection = export_timeline(perception, model, analytics, role_video=video if dark_lower_leg_veto else None,
+                                 camera=camera[0] if camera is not None else None)
     if projection["frames"] != capture["frames"]:
         raise ValueError("Perception frame count differs from the exported native timeline")
+    if camera_timeline is not None:
+        copyfile(camera_timeline, analytics/"camera_geometry.parquet")
     event_start = perf_counter()
     result = export_events(analytics, events, hoop, video=video if render else None,
-                           reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review)
+                           reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review, camera=camera)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -123,6 +130,9 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                    perception_reused=perception_cache is not None,
                    dark_lower_leg_veto=dark_lower_leg_veto,
                    possession_role_veto_rows=projection["possession_role_veto_rows"], events=result, elapsed_s=finished-start)
+    if camera is not None:
+        summary["moving_camera"] = dict(registered_frames=sum(r["anchor_id"] is not None for r in camera[0]),
+                                        visible_rim_frames=sum(r["rim"] is not None for r in camera[0]))
     (out/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
@@ -142,9 +152,10 @@ if __name__ == "__main__":
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--sparse-rim-review", action="store_true",
                         help="queue observed rim crossings separated by a brief evidence gap")
+    parser.add_argument("--camera-timeline", type=Path, help="native geometry exported by geometry.moving_camera")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
                          reviewed_events=args.reviewed_events, perception_cache=args.perception_cache,
                          dark_lower_leg_veto=args.dark_lower_leg_veto,
-                         sparse_rim_review=args.sparse_rim_review), indent=2))
+                         sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline), indent=2))

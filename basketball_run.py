@@ -346,7 +346,17 @@ def write_csv(path, rows, fields):
         writer.writerows(rows)
 
 
-def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False):
+def shot_candidates(evidence, hoop, events, temporary, sparse_rim_review):
+    shots = [event for event in events if event["event_type"] == "SHOT_ATTEMPT"]
+    events.extend(event for event in temporary if event["event_type"] == "SHOT_ATTEMPT"
+                  and not any(shot["start_frame_id"] <= event["end_frame_id"]
+                              and shot["end_frame_id"] >= event["start_frame_id"] for shot in shots))
+    events.extend(review_rim_approaches(evidence, hoop, events))
+    if sparse_rim_review:
+        events.extend(review_sparse_rim_crossings(evidence, hoop, events))
+
+
+def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False, camera=None):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -362,13 +372,20 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         evidence = observed
     events = list(recognize_events(evidence, hoop=hoop))
     temporary = list(review_temporary_events(evidence, hoop))
-    shots = [event for event in events if event["event_type"] == "SHOT_ATTEMPT"]
-    events.extend(event for event in temporary if event["event_type"] == "SHOT_ATTEMPT"
-                  and not any(shot["start_frame_id"] <= event["end_frame_id"]
-                              and shot["end_frame_id"] >= event["start_frame_id"] for shot in shots))
-    events.extend(review_rim_approaches(evidence, hoop, events))
-    if sparse_rim_review:
-        events.extend(review_sparse_rim_crossings(evidence, hoop, events))
+    if camera is None:
+        shot_candidates(evidence, hoop, events, temporary, sparse_rim_review)
+    else:
+        from geometry.moving_camera import rim_segments
+        for segment, rim in rim_segments(evidence, *camera):
+            segment_events = list(recognize_events(segment, hoop=rim))
+            shot_candidates(segment, rim, segment_events, review_temporary_events(segment, rim), sparse_rim_review)
+            for event in segment_events:
+                if event["event_type"] == "SHOT_ATTEMPT" and not any(
+                        other["event_type"] == "PASS" and other["start_frame_id"] <= event["end_frame_id"]
+                        and other["end_frame_id"] >= event["start_frame_id"] for other in events):
+                    # Camera registration supports a review hypothesis only.
+                    event.update(status="REVIEW", points=None)
+                    events.append(event)
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     events.extend(review_rebounds(evidence, events))
@@ -429,6 +446,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         metrics = json.loads((analytics/"trajectory_metrics.json").read_text(encoding="utf-8"))
         frames = [dict(base, possession_status=row["possession_status"])
                   for base, row in zip(timeline, observed, strict=True)]
+        if camera is not None:
+            for frame, geometry in zip(frames, camera[0], strict=True):
+                frame["moving_rim"] = geometry["rim"]
         render(video, output, frames, players, balls, metrics["calibration"]["reference"], {}, events=events)
     return summary
 
