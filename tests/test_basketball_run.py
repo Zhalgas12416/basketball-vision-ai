@@ -6,7 +6,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import apply_shot_reviews, box_scores, possession_rows, run
+from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, possession_rows, run
 
 
 class BasketballRunTests(unittest.TestCase):
@@ -61,7 +61,8 @@ class BasketballRunTests(unittest.TestCase):
                                                   made=1, missed=1, points=3, makes_without_point_value=0,
                                                   field_goals_made=1, field_goals_attempted=1,
                                                   three_pointers_made=1, three_pointers_attempted=1,
-                                                  free_throws_made=None, free_throws_attempted=None)])
+                                                  free_throws_made=None, free_throws_attempted=None, assists=None,
+                                                  offensive_rebounds=None, defensive_rebounds=None)])
             run(root, root/"automatic", hoop)
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
@@ -96,3 +97,19 @@ class BasketballRunTests(unittest.TestCase):
         self.assertEqual(typed["teams"][0]["free_throws_made"], 0)
         self.assertEqual(score["unattributed_event_ids"], ["E0001"])
         self.assertEqual([r["frame_id"] for r in event["evidence"]], [1, 6, 7])
+
+    def test_context_reviews_keep_provenance_and_credit_only_confirmed_candidates(self):
+        event = dict(event_id="E2", event_type="REBOUND", team="B", player_id="B#2",
+                     status="REVIEW", outcome="DEFENSIVE", start_frame_id=1, end_frame_id=2, evidence=[])
+        rows = [dict(frame_id=i, timestamp_s=i*.04) for i in (1, 2)]
+        review = dict(event_id="E2", event_type="REBOUND", source="scorer", decision="CONFIRMED", evidence_frames=[1, 2])
+        with self.assertRaises(ValueError):
+            apply_context_reviews([event], rows, [dict(review, evidence_frames=[2])])
+        rejected = dict(event, evidence=[])
+        apply_context_reviews([rejected], rows, [dict(review, decision="REJECTED")])
+        self.assertEqual(box_scores([rejected])["contributions"], [])
+        apply_context_reviews([event], rows, [review])
+        result = box_scores([event])
+        self.assertEqual(result["players"][0]["defensive_rebounds"], 1)
+        self.assertEqual(result["teams"][0]["defensive_rebounds"], 1)
+        self.assertTrue(all(c["event_id"] == "E2" for c in result["contributions"]))

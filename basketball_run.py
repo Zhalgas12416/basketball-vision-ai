@@ -21,6 +21,7 @@ STATE_LABELS = {
 }
 BOX_FIELDS = ("passes", "passes_received", "shot_attempts", "made", "missed", "points", "makes_without_point_value")
 SHOT_SPLITS = ("field_goals", "three_pointers", "free_throws")
+CONTEXT_FIELDS = ("assists", "offensive_rebounds", "defensive_rebounds")
 SHOT_FIELDS = tuple(f"{kind}_{suffix}" for kind in SHOT_SPLITS for suffix in ("made", "attempted"))
 
 
@@ -30,6 +31,7 @@ def tally_fields(tally):
         attempted = f"{kind}_attempted"
         result[attempted] = tally.get(attempted)
         result[f"{kind}_made"] = tally[f"{kind}_made"] if attempted in tally else None
+    result.update({k: tally.get(k) for k in CONTEXT_FIELDS})
     return result
 
 
@@ -82,6 +84,8 @@ def box_scores(events):
             raise ValueError("Box scores require unique, nonempty event IDs")
         seen.add(event_id)
         player, team = event["player_id"], event["team"]
+        if event["status"] == "REJECTED":
+            continue
         if event["status"] != "CONFIRMED" or team is None:
             review.append(event_id)
             continue
@@ -122,6 +126,14 @@ def box_scores(events):
                 credit(event_id, team, None, field, value)
                 if player is not None:
                     credit(event_id, team, player, field, value)
+        elif stat in ("ASSIST", "REBOUND"):
+            field = "assists" if stat == "ASSIST" else {
+                "OFFENSIVE": "offensive_rebounds", "DEFENSIVE": "defensive_rebounds"
+            }.get(event["outcome"])
+            if not field or not player or not event.get("review_source"):
+                raise ValueError("Context statistics require reviewed attribution")
+            credit(event_id, team, None, field)
+            credit(event_id, team, player, field)
         else:
             raise ValueError(f"Unknown event type {stat}")
     return dict(players=[dict(team=team, player_id=pid, **tally_fields(tally))
@@ -130,8 +142,7 @@ def box_scores(events):
                 review_event_ids=review, unattributed_event_ids=unattributed,
                 contributions=contributions,
                 unavailable_statistics={k: None for k in (
-                    "assists", "offensive_rebounds",
-                    "defensive_rebounds", "steals", "turnovers", "blocks")})
+                    "steals", "turnovers", "blocks")})
 
 
 def apply_shot_reviews(events, rows, reviews):
@@ -175,6 +186,28 @@ def apply_shot_reviews(events, rows, reviews):
                                  for f in sorted(set(evidence)))
 
 
+def apply_context_reviews(events, rows, reviews):
+    """Confirm or reject a generated candidate while retaining its native evidence."""
+    native = {row["frame_id"]: row["timestamp_s"] for row in rows}
+    indexed = {event["event_id"]: event for event in events}
+    for review in reviews:
+        event = indexed.get(review["event_id"])
+        frames = set(review["evidence_frames"])
+        source, decision = review["source"], review["decision"]
+        if (event is None or event["event_type"] != review["event_type"]
+                or event["event_type"] not in ("ASSIST", "REBOUND") or event["status"] != "REVIEW"):
+            raise ValueError("Context review must identify an unresolved candidate")
+        start, end = event["start_frame_id"], event["end_frame_id"]
+        if (not {start, end} <= frames or any(f not in native or not start <= f <= end for f in frames)
+                or not isinstance(source, str) or not source.strip() or decision not in ("CONFIRMED", "REJECTED")):
+            raise ValueError("Invalid context decision or native evidence")
+        if decision == "CONFIRMED" and not event["player_id"]:
+            raise ValueError("Confirming a context statistic requires a resolved player")
+        event.update(status=decision, confidence=None, review_source=source, input_mode="reviewed")
+        event["evidence"].extend(dict(kind="reviewed_native_frame", frame_id=f, timestamp_s=native[f])
+                                 for f in sorted(frames))
+
+
 def write_csv(path, rows, fields):
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
@@ -198,8 +231,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         evidence = observed
     events = list(recognize_events(evidence, hoop=hoop))
     events.extend(review_rim_approaches(evidence, hoop, events))
-    if reviewed_events is not None:
-        apply_shot_reviews(events, observed, json.loads(reviewed_events.read_text(encoding="utf-8-sig")))
+    reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
+    apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     events.extend(review_rebounds(evidence, events))
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     for index, event in enumerate(events, 1):
@@ -215,6 +248,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
     events.extend(assists)
+    apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") != "SHOT_ATTEMPT"])
     scores = box_scores(events)
     summary = dict(input_mode="oracle" if oracle else "automatic", frames=len(observed),
                    reviewed_events=sum(e["input_mode"] == "reviewed" for e in events),
@@ -226,8 +260,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     output.mkdir(parents=True, exist_ok=False)
     for name, value in (("events.json", events), ("box_score.json", scores), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS))
-    write_csv(output/"team_box_score.csv", scores["teams"], ("team", *BOX_FIELDS, *SHOT_FIELDS))
+    write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
+    write_csv(output/"team_box_score.csv", scores["teams"], ("team", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
     write_csv(output/"possession_uncertainty.csv", observed, tuple(observed[0]))
     if video:
         from visualization.timeline import render

@@ -642,6 +642,13 @@ attempt supports that split. Reviewed events retain their own
 provenance. An unresolved shooter can contribute to team totals without
 contributing to an individual box score.
 
+To adjudicate a generated assist or rebound, add an entry to the review JSON
+with event_type, event_id, decision (CONFIRMED or REJECTED), source, and
+evidence_frames containing the candidate's start and end frames. Use IDs
+from a replay with the same input configuration and shot reviews. Confirming
+requires a resolved player. Rejected candidates remain in the event log.
+Unreviewed candidates stay out of the totals.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached
