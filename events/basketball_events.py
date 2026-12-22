@@ -140,12 +140,21 @@ def possession_transitions(frames):
                                    _evidence(last, "observed_uncontrolled_ball")])
 
 
+def crosses_rim_laterally(start, end, hoop):
+    left, _, right, _ = hoop
+    margin = 2.5 * (right - left)
+    lo, hi = sorted((_point(start)[0], _point(end)[0]))
+    return lo < left - margin and hi > right + margin
+
+
 def recognize_events(frames, hoop=None):
     """Yield events from ordered frame mappings and one optional native rim box.
 
     Supply observed ball_u/ball_v only. Missing, contested and temporally
     discontinuous observations break the flight. A completed shot-shaped
     flight takes precedence over labeling a nearby recovery as a pass.
+    A lateral transfer between distant teammates can pass in front of the
+    rim in projection and retain its pass label when the rim outcome is unresolved.
     """
     if hoop is not None:
         if len(hoop) != 4 or not all(map(isfinite, hoop)) or hoop[2] <= hoop[0] or hoop[3] <= hoop[1]:
@@ -166,8 +175,9 @@ def recognize_events(frames, hoop=None):
                                   or now - start["timestamp_s"] > SHOT_MAX_S):
             shot = _shot(start, flight, hoop)
             event = shot
-            if event is None and not pause and control:
-                event = _pass(start, flight, frame)
+            if not pause and control and (shot is None or
+                    (shot["outcome"] == "UNKNOWN" and crosses_rim_laterally(start, frame, hoop))):
+                event = _pass(start, flight, frame) or shot
             if (event is None and not pause and control and flight
                     and {start.get("controller_team"), frame.get("controller_team")} == {"A", "B"}
                     and now - start["timestamp_s"] <= config.PASS_MAX_S):

@@ -88,6 +88,20 @@ class BasketballEventsTests(unittest.TestCase):
                                  ["TURNOVER"] if end["controller_team"] == "B" else [])
                 self.assertTrue(all(e["status"] == "REVIEW" for e in events))
 
+    def test_lateral_transfer_in_front_of_rim_preserves_verified_receipt(self):
+        hoop = (90, 38, 110, 42)
+        frames = [sample(0, (200, 65), "A#1"), sample(1, (150, 33)),
+                  sample(2, (104, 20)), sample(3, (65, 27)),
+                  sample(4, (20, 47)), sample(5, (10, 55), "A#2")]
+        event, = recognize_events(frames, hoop)
+        self.assertEqual((event["event_type"], event["recipient_id"]), ("PASS", "A#2"))
+        opponent, = recognize_events([*frames[:-1], sample(5, (10, 55), "B#2")], hoop)
+        self.assertEqual((opponent["event_type"], opponent["outcome"]), ("SHOT_ATTEMPT", "UNKNOWN"))
+        rim_crossing = [frames[0], sample(1, (160, 30)), sample(2, (115, 22)),
+                        sample(3, (100, 35)), sample(4, (95, 46)), frames[-1]]
+        shot, = recognize_events(rim_crossing, hoop)
+        self.assertEqual((shot["event_type"], shot["outcome"]), ("SHOT_ATTEMPT", "MADE"))
+
     def test_rim_crossing_is_review_unless_corroborated_by_oracle(self):
         flight = [sample(1, (84, 22)), sample(2, (92, 10)), sample(3, (100, 17)),
                   sample(4, (101, 27)), sample(5, None, state="MISSING")]
