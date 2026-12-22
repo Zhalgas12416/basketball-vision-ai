@@ -232,3 +232,39 @@ def review_rebounds(frames, events):
                     candidate.update(temporary_track_id=temp, shot_start_frame_id=shot["start_frame_id"])
                     yield candidate
             break
+
+def review_assists(frames, events):
+    """Propose a direct pass-to-make sequence for scorer review."""
+    indices = {r["frame_id"]: i for i, r in enumerate(frames)}
+    passes = [e for e in events if e["event_type"] == "PASS" and e["status"] == "CONFIRMED"]
+    for shot in events:
+        if (shot["event_type"] != "SHOT_ATTEMPT" or shot["status"] != "CONFIRMED"
+                or shot["outcome"] != "MADE" or not shot["player_id"] or not shot["team"]):
+            continue
+        preceding = [e for e in passes if e["end_frame_id"] <= shot["start_frame_id"]]
+        if not preceding:
+            continue
+        latest = max(e["end_frame_id"] for e in preceding)
+        candidates = [e for e in preceding if e["end_frame_id"] == latest]
+        if len(candidates) != 1:
+            continue
+        transfer = candidates[0]
+        if (transfer["recipient_id"] != shot["player_id"] or transfer["team"] != shot["team"]
+                or not transfer["player_id"] or transfer["player_id"] == shot["player_id"]
+                or not 0 <= shot["timestamp_s"] - transfer["end_timestamp_s"] <= 2.):
+            continue
+        lo, hi = indices.get(latest), indices.get(shot["start_frame_id"])
+        if lo is None or hi is None:
+            continue
+        possession = frames[lo:hi + 1]
+        if (any(_control(r) != shot["player_id"] or r.get("controller_team") != shot["team"] for r in possession)
+                or any(b["timestamp_s"] - a["timestamp_s"] > config.CONTROL_MAX_STEP_S
+                       for a, b in zip(possession, possession[1:]))):
+            continue
+        yield dict(event_type="ASSIST", status="REVIEW", confidence=None, outcome=None, points=None,
+                   player_id=transfer["player_id"], recipient_id=shot["player_id"], team=shot["team"],
+                   start_frame_id=transfer["start_frame_id"], timestamp_s=transfer["timestamp_s"],
+                   end_frame_id=shot["end_frame_id"], end_timestamp_s=shot["end_timestamp_s"],
+                   pass_event_id=transfer["event_id"], shot_event_id=shot["event_id"],
+                   evidence=[_evidence(possession[0], "observed_receipt"),
+                             _evidence(possession[-1], "observed_shot_release")])

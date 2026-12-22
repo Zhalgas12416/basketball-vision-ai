@@ -52,8 +52,11 @@ class BasketballRunTests(unittest.TestCase):
             run(root, root/"oracle", hoop, reference)
             score = json.loads((root/"oracle"/"box_score.json").read_text())
             events = json.loads((root/"oracle"/"events.json").read_text())
-            self.assertEqual([e["status"] for e in events], ["CONFIRMED"]*3)
+            self.assertEqual([e["status"] for e in events], ["CONFIRMED"]*3 + ["REVIEW"])
             self.assertTrue(all(e["evidence"] and e["input_mode"]=="oracle" for e in events))
+            self.assertEqual((events[-1]["event_type"], events[-1]["pass_event_id"],
+                              events[-1]["shot_event_id"]), ("ASSIST", "E0001", "E0002"))
+            self.assertEqual(score["review_event_ids"], [events[-1]["event_id"]])
             self.assertEqual(score["teams"], [dict(team="A", passes=1, passes_received=1, shot_attempts=2,
                                                   made=1, missed=1, points=3, makes_without_point_value=0)])
             run(root, root/"automatic", hoop)

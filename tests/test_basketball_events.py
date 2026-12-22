@@ -81,3 +81,18 @@ class BasketballEventsTests(unittest.TestCase):
         for state, ball in (("CONTESTED", (58, 35)), ("IN_FLIGHT", None)):
             interrupted = [frames[0], sample(1, ball, state=state), frames[-1]]
             self.assertEqual(list(review_rebounds(interrupted, [shot])), [])
+
+    def test_assist_withholds_interrupted_control_and_unconfirmed_make(self):
+        from events.basketball_events import review_assists
+        frames = [sample(i, (60, 35), "A#2") for i in range(3)]
+        transfer = dict(event_type="PASS", event_id="E1", status="CONFIRMED", player_id="A#1",
+                        recipient_id="A#2", team="A", start_frame_id=97, timestamp_s=9.88,
+                        end_frame_id=100, end_timestamp_s=10.)
+        shot = dict(event_type="SHOT_ATTEMPT", event_id="E2", status="CONFIRMED", outcome="MADE",
+                    player_id="A#2", team="A", start_frame_id=102, timestamp_s=10.08,
+                    end_frame_id=108, end_timestamp_s=10.32)
+        self.assertEqual(len(list(review_assists(frames, [transfer, shot]))), 1)
+        for state in ("CONTESTED", "MISSING"):
+            self.assertEqual(list(review_assists([frames[0], dict(frames[1], state=state), frames[2]],
+                                                 [transfer, shot])), [])
+        self.assertEqual(list(review_assists(frames, [transfer, dict(shot, status="REVIEW")])), [])
