@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from hashlib import file_digest
 import json
 from pathlib import Path
 
@@ -11,7 +12,21 @@ import pyarrow.parquet as pq
 from basketball_run import box_scores, review_queue
 
 
-def check(run, perception_cache=None):
+def source_frames(video, start, end):
+    with av.open(str(video)) as stream:
+        for index, frame in enumerate(stream.decode(video=0)):
+            if frame.time is None:
+                raise ValueError(f"Source frame {index} has no timestamp")
+            if index == 0:
+                origin = frame.time
+            seconds = round(frame.time - origin, 9)
+            if end is not None and seconds >= end:
+                break
+            if seconds >= start:
+                yield index, seconds, frame.width, frame.height
+
+
+def check(run, perception_cache=None, source_video=None):
     def load(path):
         return json.loads((run/path).read_text(encoding="utf-8"))
 
@@ -21,6 +36,16 @@ def check(run, perception_cache=None):
         raise ValueError("Empty native timeline")
     native = {r["frame_id"]: r["timestamp_s"] for r in timing}
     summary = load("summary.json")
+    if source_video is not None:
+        with source_video.open("rb") as file:
+            if file_digest(file, "sha256").hexdigest() != summary["video_sha256"]:
+                raise ValueError("Source video differs from the capture")
+        interval = json.loads((perception/"summary.json").read_text(encoding="utf-8"))
+        actual = source_frames(source_video, interval["start"], interval["end"])
+        for row, (index, seconds, width, height) in zip(timing, actual, strict=True):
+            if (row["frame_id"] != index or abs(row["timestamp_s"] - seconds) > 1e-6
+                    or (row["width"], row["height"]) != (width, height)):
+                raise ValueError(f"Capture differs from the source video at native frame {index}")
     for name in ("timeline", "ball_trajectory"):
         rows = pq.read_table(run/f"analytics/{name}.parquet", columns=["frame_id", "timestamp_s"]).to_pylist()
         if [(r["frame_id"], r["timestamp_s"]) for r in rows] != list(native.items()):
@@ -58,7 +83,7 @@ def check(run, perception_cache=None):
                     raise ValueError(f"Annotated playback timestamp differs at native frame {row['frame_id']}")
                 maximum_error_s = max(maximum_error_s, error)
                 rendered_frames += 1
-    return dict(native_frames=len(native), rendered_frames=rendered_frames,
+    return dict(source_video_verified=source_video is not None, native_frames=len(native), rendered_frames=rendered_frames,
                 maximum_playback_timestamp_error_s=maximum_error_s,
                 duration_s=timing[-1]["timestamp_s"] - timing[0]["timestamp_s"],
                 event_status=dict(Counter(e["status"] for e in events)), box_score_matches_events=True)
@@ -68,5 +93,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--perception-cache", type=Path)
+    parser.add_argument("--video", type=Path, help="verify coverage against the original local recording")
     args = parser.parse_args()
-    print(json.dumps(check(args.run, args.perception_cache), indent=2))
+    print(json.dumps(check(args.run, args.perception_cache, args.video), indent=2))
