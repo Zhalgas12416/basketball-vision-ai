@@ -68,3 +68,16 @@ class BasketballEventsTests(unittest.TestCase):
         event, = recognize_events([first, *flight, pending, last])
         self.assertEqual(event["evidence"][-2]["kind"], "receipt_pending")
         self.assertEqual(list(recognize_events([first, pending, last])), [])
+
+    def test_rebound_requires_confirmed_miss_and_observed_recovery(self):
+        from events.basketball_events import review_rebounds
+        shot = dict(event_type="SHOT_ATTEMPT", status="CONFIRMED", outcome="MISSED", team="A",
+                    start_frame_id=99, end_frame_id=100)
+        frames = [sample(0, (50, 25)), sample(1, (58, 35)), sample(2, (60, 45), "B#2")]
+        event, = review_rebounds(frames, [shot])
+        self.assertEqual((event["status"], event["player_id"], event["outcome"]), ("REVIEW", "B#2", "DEFENSIVE"))
+        for other in (dict(shot, status="REVIEW"), dict(shot, outcome="MADE")):
+            self.assertEqual(list(review_rebounds(frames, [other])), [])
+        for state, ball in (("CONTESTED", (58, 35)), ("IN_FLIGHT", None)):
+            interrupted = [frames[0], sample(1, ball, state=state), frames[-1]]
+            self.assertEqual(list(review_rebounds(interrupted, [shot])), [])

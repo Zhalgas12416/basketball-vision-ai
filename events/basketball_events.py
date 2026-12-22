@@ -192,3 +192,43 @@ def review_rim_approaches(frames, hoop, attributed_events):
                          evidence=[_evidence(apex, "unattributed_apex"), _evidence(frame, "near_rim")])
         reported = True
         supported.clear()
+
+def review_rebounds(frames, events):
+    """Propose the first observed recovery after a confirmed miss."""
+    shots = sorted((e for e in events if e["event_type"] == "SHOT_ATTEMPT"),
+                   key=lambda e: e["start_frame_id"])
+    by_frame = {row["frame_id"]: i for i, row in enumerate(frames)}
+    for index, shot in enumerate(shots):
+        if shot["status"] != "CONFIRMED" or shot["outcome"] != "MISSED" or not shot["team"]:
+            continue
+        end_index = by_frame[shot["end_frame_id"]]
+        miss = previous = frames[end_index]
+        next_shot = shots[index + 1]["start_frame_id"] if index + 1 < len(shots) else float("inf")
+        flight = None
+        for row in frames[end_index + 1:]:
+            now = row["timestamp_s"]
+            if (row["frame_id"] >= next_shot or now - miss["timestamp_s"] > 2.
+                    or now - previous["timestamp_s"] > config.CONTROL_MAX_STEP_S):
+                break
+            if not _point(row):
+                break
+            previous = row
+            if row["state"] in FLIGHT_STATES:
+                flight = row
+                continue
+            if row["state"] == "PENDING" and flight is not None:
+                continue
+            if row["state"] in CONTROL_STATES and flight is not None:
+                player = _control(row)
+                temp = row.get("temporary_track_id")
+                team = row.get("controller_team")
+                if (player or temp) and team in ("A", "B"):
+                    candidate = _event(
+                        "REBOUND", dict(miss, controller=player, controller_team=team), row,
+                        status="REVIEW", confidence=None,
+                        outcome="OFFENSIVE" if team == shot["team"] else "DEFENSIVE",
+                        evidence=[_evidence(miss, "confirmed_miss"), _evidence(flight, "observed_loose_ball"),
+                                  _evidence(row, "observed_recovery")])
+                    candidate.update(temporary_track_id=temp, shot_start_frame_id=shot["start_frame_id"])
+                    yield candidate
+            break

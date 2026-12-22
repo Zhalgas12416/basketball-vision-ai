@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from events.basketball_events import recognize_events, review_rim_approaches
+from events.basketball_events import recognize_events, review_rebounds, review_rim_approaches
 
 
 STATE_LABELS = {
@@ -175,11 +175,16 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     events.extend(review_rim_approaches(evidence, hoop, events))
     if reviewed_events is not None:
         apply_shot_reviews(events, observed, json.loads(reviewed_events.read_text(encoding="utf-8-sig")))
+    events.extend(review_rebounds(evidence, events))
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     for index, event in enumerate(events, 1):
         event.update(event_id=f"E{index:04d}",
                      input_mode="reviewed" if "review_source" in event else "oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
+    shots = {e["start_frame_id"]: e["event_id"] for e in events if e["event_type"] == "SHOT_ATTEMPT"}
+    for event in events:
+        if event["event_type"] == "REBOUND":
+            event["shot_event_id"] = shots[event["shot_start_frame_id"]]
     scores = box_scores(events)
     summary = dict(input_mode="oracle" if oracle else "automatic", frames=len(observed),
                    reviewed_events=sum(e["input_mode"] == "reviewed" for e in events),
