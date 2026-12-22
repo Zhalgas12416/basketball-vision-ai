@@ -63,7 +63,7 @@ class BasketballRunTests(unittest.TestCase):
                                                   three_pointers_made=1, three_pointers_attempted=1,
                                                   free_throws_made=None, free_throws_attempted=None, assists=None,
                                                   offensive_rebounds=None, defensive_rebounds=None,
-                                                  turnovers=None, steals=None)])
+                                                  turnovers=None, steals=None, blocks=None)])
             run(root, root/"automatic", hoop)
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
@@ -127,3 +127,20 @@ class BasketballRunTests(unittest.TestCase):
             teams = {r["team"]: r for r in box_scores([event])["teams"]}
             self.assertEqual(teams["A"]["turnovers"], 1)
             self.assertEqual(teams.get("B", {}).get("steals"), 1 if credit else None)
+
+    def test_reviewed_block_credits_opponent_without_changing_shot(self):
+        event = dict(event_id="E1", event_type="SHOT_ATTEMPT", status="REVIEW", outcome="UNKNOWN",
+                     start_frame_id=1, end_frame_id=2, player_id=None, team=None, evidence=[])
+        rows = [dict(frame_id=i, timestamp_s=i*.04) for i in (1, 2)]
+        review = dict(candidate_start_frame_id=1, start_frame_id=1, end_frame_id=2, team="B",
+                      outcome="MISSED", source="scorer", evidence_frames=[1, 2], blocker_id="A#5", block_frame_id=1)
+        for invalid in (dict(review, blocker_id="B#5"), dict(review, block_frame_id=0),
+                        dict(review, outcome="MADE")):
+            with self.assertRaises(ValueError):
+                apply_shot_reviews([event], rows, [invalid])
+        apply_shot_reviews([event], rows, [review])
+        result = box_scores([event])
+        teams = {r["team"]: r for r in result["teams"]}
+        self.assertEqual((teams["A"]["blocks"], teams["B"]["missed"]), (1, 1))
+        self.assertEqual(result["players"][0]["player_id"], "A#5")
+        self.assertEqual(result["unattributed_event_ids"], ["E1"])

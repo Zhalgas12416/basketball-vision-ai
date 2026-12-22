@@ -21,7 +21,7 @@ STATE_LABELS = {
 }
 BOX_FIELDS = ("passes", "passes_received", "shot_attempts", "made", "missed", "points", "makes_without_point_value")
 SHOT_SPLITS = ("field_goals", "three_pointers", "free_throws")
-CONTEXT_FIELDS = ("assists", "offensive_rebounds", "defensive_rebounds", "turnovers", "steals")
+CONTEXT_FIELDS = ("assists", "offensive_rebounds", "defensive_rebounds", "turnovers", "steals", "blocks")
 SHOT_FIELDS = tuple(f"{kind}_{suffix}" for kind in SHOT_SPLITS for suffix in ("made", "attempted"))
 
 
@@ -120,6 +120,15 @@ def box_scores(events):
                     fields.append((f"{category}_attempted", 1))
                     if outcome == "MADE":
                         fields.append((f"{category}_made", 1))
+            if event.get("blocker_id"):
+                defender = event["blocker_id"]
+                opponent = "B" if team == "A" else "A"
+                if (team not in ("A", "B") or outcome != "MISSED" or not event.get("review_source")
+                        or not re.fullmatch(rf"{opponent}#[0-9]{{1,2}}(?:-[0-9]+)?", defender)
+                        or not any(item["kind"] == "reviewed_block_contact" for item in event["evidence"])):
+                    raise ValueError("Block credit requires reviewed contact by an identified opponent")
+                credit(event_id, opponent, None, "blocks")
+                credit(event_id, opponent, defender, "blocks")
             if player is None:
                 unattributed.append(event_id)
             for field, value in fields:
@@ -152,8 +161,7 @@ def box_scores(events):
                 teams=[dict(team=team, **tally_fields(tally)) for team, tally in sorted(teams.items())],
                 review_event_ids=review, unattributed_event_ids=unattributed,
                 contributions=contributions,
-                unavailable_statistics={k: None for k in (
-                    "blocks",)})
+                unavailable_statistics={})
 
 
 def apply_shot_reviews(events, rows, reviews):
@@ -188,6 +196,16 @@ def apply_shot_reviews(events, rows, reviews):
         if shot_value is not None and (type(shot_value) is not int or shot_value not in (1, 2, 3)
                                        or (points is not None and points != shot_value)):
             raise ValueError("Invalid reviewed shot classification")
+        blocker, contact = review.get("blocker_id"), review.get("block_frame_id")
+        if blocker is not None or contact is not None:
+            opponent = "B" if team == "A" else "A"
+            if (outcome != "MISSED" or not isinstance(blocker, str)
+                    or not re.fullmatch(rf"{opponent}#[0-9]{{1,2}}(?:-[0-9]+)?", blocker)
+                    or type(contact) is not int or contact not in evidence):
+                raise ValueError("Block review requires an opponent and a native contact frame")
+            event["blocker_id"] = blocker
+            event["evidence"].append(dict(kind="reviewed_block_contact", frame_id=contact,
+                                          timestamp_s=frames[contact]))
         used.add(candidate)
         event.update(start_frame_id=start, end_frame_id=end, timestamp_s=frames[start],
                      end_timestamp_s=frames[end], player_id=player, team=team, status="CONFIRMED",
