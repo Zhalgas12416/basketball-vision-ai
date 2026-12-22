@@ -652,6 +652,10 @@ against the saved source hash and writes the exact requests and observations
 to `rim_foreground.json`. The recovered positions can support additional
 shot review candidates. The possession timeline and statistical credit use
 their existing evidence requirements.
+Add `--rim-backfill` to look back at most 0.48 seconds from an observed
+descent below the rim. It requires foreground recovery and a stable view.
+This can produce a shot review candidate when the earlier ball detections
+are missing. Scoreboard corroboration is a separate step.
 
 Recordings with a consistent score overlay can opt into team scoring with
 `--scoreboard-profile $profile` in `video_box_score.py`, or

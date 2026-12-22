@@ -105,7 +105,7 @@ def load_perception_cache(cache, video, policy, model, end):
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
         reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False,
-        camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None):
+        camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None, rim_backfill=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -115,6 +115,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         raise ValueError("Rim ball fallback requires a moving-camera timeline")
     if rim_foreground and (camera_timeline is None or not sparse_rim_review):
         raise ValueError("Rim foreground recovery requires moving-camera sparse review")
+    if rim_backfill and not rim_foreground:
+        raise ValueError("Rim backfill requires foreground recovery")
     if camera_timeline is not None and (hoop is not None or ball_roi is not None):
         raise ValueError("Moving-camera runs require full-frame ball search and per-frame rims")
     width, height = ref["image_size"]
@@ -163,7 +165,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
     result = export_events(analytics, events, hoop, video=video if render else None,
                            reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review, camera=camera,
                            rim_foreground_video=video if rim_foreground else None,
-                           scoreboard=(video, scoreboard_profile) if scoreboard_profile is not None else None)
+                           scoreboard=(video, scoreboard_profile) if scoreboard_profile is not None else None,
+                           rim_backfill=rim_backfill)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -207,6 +210,8 @@ if __name__ == "__main__":
     parser.add_argument("--rim-ball-fallback", action="store_true", help="fill ball gaps with the moving rim crop")
     parser.add_argument("--rim-foreground-recovery", action="store_true",
                         help="recover native foreground evidence inside observed gaps near the moving rim")
+    parser.add_argument("--rim-backfill", action="store_true",
+                        help="look backward from an observed descent below the rim")
     parser.add_argument("--scoreboard-profile", type=Path,
                         help="corroborate shot candidates with a configured on-screen scoreboard")
     args = parser.parse_args()
@@ -216,4 +221,4 @@ if __name__ == "__main__":
                          dark_lower_leg_veto=args.dark_lower_leg_veto,
                          sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline,
                          rim_ball=args.rim_ball_fallback, rim_foreground=args.rim_foreground_recovery,
-                         scoreboard_profile=args.scoreboard_profile), indent=2))
+                         scoreboard_profile=args.scoreboard_profile, rim_backfill=args.rim_backfill), indent=2))

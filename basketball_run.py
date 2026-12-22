@@ -358,7 +358,7 @@ def shot_candidates(evidence, hoop, events, temporary, sparse_rim_review):
         events.extend(review_sparse_rim_crossings(evidence, hoop, events))
 
 
-def foreground_shot_candidates(video, camera, balls, observed, events):
+def foreground_shot_candidates(video, camera, balls, observed, events, *, backfill=False):
     """Request native foreground evidence for shots without changing possession or passes."""
     import numpy as np
 
@@ -367,7 +367,8 @@ def foreground_shot_candidates(video, camera, balls, observed, events):
 
     geometry, anchor_rims = camera
     points = np.asarray([(row["raw_u"], row["raw_v"]) for row in balls], dtype=float)
-    requests, recovered = recover(video, geometry, points, [row["accepted"] for row in balls])
+    requests, recovered = recover(video, geometry, points, [row["accepted"] for row in balls], backfill=backfill)
+    backward_frames = {observed[index]["frame_id"] for gap in requests if gap.one_sided for index in gap.missing()}
     rows = list(observed)
     additions = {}
     for index, hit in recovered.items():
@@ -385,6 +386,11 @@ def foreground_shot_candidates(video, camera, balls, observed, events):
         for event in candidates:
             start, end = event["start_frame_id"], event["end_frame_id"]
             support = [row for frame, row in additions.items() if start <= frame <= end]
+            if any(row["frame_id"] in backward_frames for row in support):
+                proof = {item["kind"]: item["frame_id"] for item in event["evidence"]}
+                if (proof.get("last_observed_above_rim") not in backward_frames
+                        or "below_rim_descent" not in proof or proof["below_rim_descent"] in additions):
+                    continue
             if not support or any(other["event_type"] in ("SHOT_ATTEMPT", "PASS")
                                   and other["start_frame_id"] <= end and other["end_frame_id"] >= start
                                   for other in events):
@@ -392,14 +398,15 @@ def foreground_shot_candidates(video, camera, balls, observed, events):
             event["evidence"].extend(support)
             events.append(event)
     return dict(
-        requests=[dict(reason="observed_rim_bracket", before_frame_id=observed[gap.before]["frame_id"],
+        requests=[dict(reason="observed_below_rim_descent" if gap.one_sided else "observed_rim_bracket",
+                       before_frame_id=observed[gap.before]["frame_id"],
                        after_frame_id=observed[gap.after]["frame_id"]) for gap in requests],
         observations=list(additions.values()),
     )
 
 
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
-        camera=None, rim_foreground_video=None, scoreboard=None):
+        camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -408,6 +415,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Empty analytics timeline")
     if rim_foreground_video is not None and (camera is None or not sparse_rim_review or oracle is not None):
         raise ValueError("Rim foreground recovery requires moving-camera sparse review and automatic evidence")
+    if rim_backfill and rim_foreground_video is None:
+        raise ValueError("Rim backfill requires foreground recovery")
     if scoreboard is not None and oracle is not None:
         raise ValueError("Scoreboard corroboration requires automatic shot evidence")
     if camera is not None:
@@ -443,7 +452,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                     events.append(event)
     foreground = None
     if rim_foreground_video is not None:
-        foreground = foreground_shot_candidates(rim_foreground_video, camera, balls, observed, events)
+        foreground = foreground_shot_candidates(rim_foreground_video, camera, balls, observed, events,
+                                                 backfill=rim_backfill)
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     scoreboard_export = None
@@ -544,6 +554,8 @@ if __name__ == "__main__":
                         help="replay the saved camera_geometry.parquet alongside the analytics")
     parser.add_argument("--rim-foreground-video", type=Path,
                         help="opt in to recovering native foreground evidence around the moving rim")
+    parser.add_argument("--rim-backfill", action="store_true",
+                        help="look backward from an observed descent below the rim")
     parser.add_argument("--scoreboard", type=Path, nargs=2, metavar=("VIDEO", "PROFILE"),
                         help="opt in to corroborating shot candidates with a configured scoreboard")
     args = parser.parse_args()
@@ -568,4 +580,5 @@ if __name__ == "__main__":
         camera = table.to_pylist(), json.loads(metadata[b"anchor_rims"])
     print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
                          sparse_rim_review=args.sparse_rim_review, camera=camera,
-                         rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard), indent=2))
+                         rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard,
+                         rim_backfill=args.rim_backfill), indent=2))

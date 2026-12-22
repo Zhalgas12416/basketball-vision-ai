@@ -130,9 +130,12 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
         for request in foreground["requests"]:
             before, after = request["before_frame_id"], request["after_frame_id"]
             duration = native[after] - native[before]
-            if not .12 < duration <= .66 or not raw[before]["accepted"] or not raw[after]["accepted"]:
+            backward = request["reason"] == "observed_below_rim_descent"
+            if (request["reason"] not in ("observed_below_rim_descent", "observed_rim_bracket")
+                    or not .12 < duration <= (.48 + 1e-9 if backward else .66)
+                    or not raw[after]["accepted"] or (not backward and not raw[before]["accepted"])):
                 raise ValueError("Rim foreground request lacks a valid observed bracket")
-            frames = set(range(before+1, after))
+            frames = set(range(before if backward else before + 1, after))
             if allowed & frames or any(raw[i]["raw_u"] is not None for i in frames):
                 raise ValueError("Rim foreground request repeats or overwrites an observation")
             allowed.update(frames)

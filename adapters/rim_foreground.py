@@ -13,6 +13,11 @@ from adapters.video import iter_frames
 class RimGap:
     before: int
     after: int
+    one_sided: bool = False
+
+    def missing(self):
+        start = self.before if self.one_sided else self.before + 1
+        return range(start, self.after)
 
 
 @dataclass(frozen=True)
@@ -93,13 +98,53 @@ class _RimCrop:
         return RimObservation(float(u/weight), float(v/weight), float(score))
 
 
-def recover(video, camera, coordinates, accepted):
+def request_backfills(camera, coordinates, accepted, excluded, *, budget=12):
+    """Look backward from an observed descent below the rim into an empty interval."""
+    present = np.isfinite(coordinates).all(axis=1)
+    times = np.array([row["timestamp_s"] for row in camera])
+    last_present = -1
+    requests = []
+    for i, row in enumerate(camera):
+        if len(requests) >= budget:
+            break
+        if not present[i]:
+            continue
+        start = max(last_present + 1, int(np.searchsorted(times, times[i] - .48)))
+        last_present = i
+        if start == i or not accepted[i] or row["rim"] is None or times[i] - times[start] <= .12:
+            continue
+        u, v = _relative(coordinates[i], row["rim"])
+        if not (abs(u) <= .9 and .25 <= v <= 1.25):
+            continue
+        anchor = row["anchor_id"]
+        indices = range(start, i)
+        if set(indices) & excluded or any(camera[j]["rim"] is None or camera[j]["anchor_id"] != anchor for j in indices):
+            continue
+        for j in range(i+1, len(camera)):
+            other = camera[j]
+            if times[j] - times[i] > .30 or other["rim"] is None or other["anchor_id"] != anchor:
+                break
+            if not (accepted[j] and present[j]):
+                continue
+            x, y = _relative(coordinates[j], other["rim"])
+            if abs(x) > .9 or y < 0:
+                break
+            if .18 <= y - v <= 1.5:
+                requests.append(RimGap(start, i, one_sided=True))
+                break
+    return requests
+
+
+def recover(video, camera, coordinates, accepted, *, backfill=False):
     """Use observed foreground pixels within requests. No request can trigger another."""
     requests = request_gaps(camera, coordinates, accepted)
+    if backfill:
+        excluded = {index for gap in requests for index in gap.missing()}
+        requests.extend(request_backfills(camera, coordinates, accepted, excluded, budget=12-len(requests)))
     if not requests:
         return requests, {}
     times = np.array([row["timestamp_s"] for row in camera])
-    crops = {gap: _RimCrop.from_row(camera[gap.before]) for gap in requests}
+    crops = {gap: _RimCrop.from_row(camera[gap.after if gap.one_sided else gap.before]) for gap in requests}
     per_frame = defaultdict(list)
     for gap, crop in crops.items():
         first = np.searchsorted(times, times[gap.before] - .87)
@@ -121,7 +166,7 @@ def recover(video, camera, coordinates, accepted):
         raise ValueError("Source video did not cover the requested rim foreground crops")
     recovered = {}
     for gap, crop in crops.items():
-        for index in range(gap.before+1, gap.after):
+        for index in gap.missing():
             hit = crop.detect(index, times)
             if hit is not None:
                 recovered[index] = hit
