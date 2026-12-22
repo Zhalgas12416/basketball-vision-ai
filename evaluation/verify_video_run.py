@@ -108,6 +108,7 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
             raise ValueError("Scoreboard updates differ from the native score readings")
         changes = {change["frame_id"]: change for change in board["updates"]}
         used = set()
+        shooter_events = []
         for event in events:
             for item in event["evidence"]:
                 if item["kind"] != "scoreboard_increase":
@@ -115,11 +116,49 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                 frame = item["frame_id"]
                 if (frame in used or changes.get(frame) != item or event["team"] != item["team"]
                         or event["points"] != item["points"] or event["status"] != "CONFIRMED"
-                        or event["outcome"] != "MADE" or event["player_id"] is not None):
+                        or event["outcome"] != "MADE"):
                     raise ValueError("Scoreboard evidence differs from the credited team scoring")
                 used.add(frame)
+                if event["player_id"] is not None:
+                    shooter_events.append(event)
         if status["scoreboard"] != dict(readings=len(readings), updates=len(changes), corroborated=len(used)):
             raise ValueError("Scoreboard totals differ from the replay report")
+        if len(shooter_events) != status.get("shot_attribution", {}).get("attributed", 0):
+            raise ValueError("Scoreboard player credit lacks an attribution report")
+        if shooter_events:
+            from collections import defaultdict
+            from events.shot_attribution import _identity, flight_support, release_support
+
+            balls = pq.read_table(run/"analytics/ball_trajectory.parquet").to_pylist()
+            players = pq.read_table(run/"analytics/players.parquet").to_pylist()
+            by_frame = defaultdict(dict)
+            for player in players:
+                by_frame[player["frame_id"]][player["temp_track_id"]] = player
+            for event in shooter_events:
+                release = release_support(event, balls, by_frame)
+                observations = [row for row in event["evidence"] if row["kind"] == "shooter_release"]
+                if (release is None or release[0] != event.get("shooter_track_id")
+                        or [(row["frame_id"], row["raw_u"], row["raw_v"]) for row in release[1]]
+                        != [(row["frame_id"], row["ball_u"], row["ball_v"]) for row in observations]):
+                    raise ValueError("Credited shooter lacks the observed release evidence")
+                track, frames = release
+                center = frames[1]
+                shooter = by_frame[center["frame_id"]][track]
+                flight = flight_support(event, balls, frames, shooter["y2"]-shooter["y1"])
+                observed_flight = [row for row in event["evidence"] if row["kind"] == "shooter_flight"]
+                if (not flight
+                        or [(row["frame_id"], row["raw_u"], row["raw_v"]) for row in flight[1:]]
+                        != [(row["frame_id"], row["ball_u"], row["ball_v"]) for row in observed_flight]):
+                    raise ValueError("Credited shooter lacks observed flight between release and rim")
+                segment = shooter["segment"]
+                local_track = [p for p in players if p["temp_track_id"] == track and p["segment"] == segment
+                               and p["team"] == event["team"] and abs(p["timestamp_s"]-center["timestamp_s"]) <= 1.6]
+                votes = [row for row in event["evidence"] if row["kind"] == "shooter_jersey"]
+                allowed = {row["frame_id"] for row in local_track}
+                if (len({row["frame_id"] for row in votes}) != len(votes)
+                        or any(row["frame_id"] not in allowed for row in votes)
+                        or _identity(local_track, votes, event["team"]) != event["player_id"]):
+                    raise ValueError("Credited shooter lacks consistent track identity evidence")
     if "rim_foreground" in status:
         foreground = load(event_export/"rim_foreground.json")
         if {key: len(value) for key, value in foreground.items()} != status["rim_foreground"]:

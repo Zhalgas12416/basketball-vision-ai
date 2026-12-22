@@ -672,6 +672,12 @@ List digit calibration `examples` with native `frame_id` and a `score`
 mapping for both teams. Use examples covering all ten digits. The optional
 `every` sets the native frame sampling stride. The default is eight.
 Compile the profile once to reuse its digit masks with the same overlay.
+Add `--shot-attribution-blue-team A` or `B` when one team wears light
+jerseys with blue digits. This experimental option requires a scoreboard,
+and credits the player only when an observed release is tied to a single
+track with consistent identity evidence. The event keeps the native
+release and jersey frames. Its team credit is preserved when the shooter
+remains in review.
 
 ```powershell
 & $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile

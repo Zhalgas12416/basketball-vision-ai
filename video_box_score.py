@@ -105,7 +105,8 @@ def load_perception_cache(cache, video, policy, model, end):
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
         reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False,
-        camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None, rim_backfill=False):
+        camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None, rim_backfill=False,
+        shot_attribution_blue_team=None):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -166,7 +167,7 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                            reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review, camera=camera,
                            rim_foreground_video=video if rim_foreground else None,
                            scoreboard=(video, scoreboard_profile) if scoreboard_profile is not None else None,
-                           rim_backfill=rim_backfill)
+                           rim_backfill=rim_backfill, shot_attribution_blue_team=shot_attribution_blue_team)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -214,6 +215,8 @@ if __name__ == "__main__":
                         help="look backward from an observed descent below the rim")
     parser.add_argument("--scoreboard-profile", type=Path,
                         help="corroborate shot candidates with a configured on-screen scoreboard")
+    parser.add_argument("--shot-attribution-blue-team", choices=("A", "B"),
+                        help="use release and jersey evidence when this team wears light jerseys with blue digits")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
@@ -221,4 +224,5 @@ if __name__ == "__main__":
                          dark_lower_leg_veto=args.dark_lower_leg_veto,
                          sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline,
                          rim_ball=args.rim_ball_fallback, rim_foreground=args.rim_foreground_recovery,
-                         scoreboard_profile=args.scoreboard_profile, rim_backfill=args.rim_backfill), indent=2))
+                         scoreboard_profile=args.scoreboard_profile, rim_backfill=args.rim_backfill,
+                         shot_attribution_blue_team=args.shot_attribution_blue_team), indent=2))

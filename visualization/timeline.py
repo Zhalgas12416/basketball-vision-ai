@@ -263,6 +263,8 @@ def render(video, out, frames, players, balls, ref, labels, *, events=()):
                 caption = f"{event['event_id']}  {event['event_type'].replace('_', ' ')}  {status}"
                 if event["outcome"]:
                     caption += f"  {event['outcome']}"
+                if event.get("player_id") and any(row["kind"] == "shooter_release" for row in event.get("evidence", ())):
+                    caption += f"  {event['player_id']}  +{event['points']}"
                 cv2.rectangle(rgb, (25, 20), (860, 61), (16, 34, 49), -1)
                 cv2.putText(rgb, caption, (36, 49), 0, .75, (246, 248, 250), 2, cv2.LINE_AA)
             result = av.VideoFrame.from_ndarray(rgb, format="rgb24")
