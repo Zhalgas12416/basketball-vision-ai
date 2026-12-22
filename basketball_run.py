@@ -56,47 +56,61 @@ def possession_rows(timeline, players, balls):
 
 def box_scores(events):
     players, teams = {}, {}
-    review, unattributed = [], []
+    review, unattributed, contributions = [], [], []
+    seen = set()
+
+    def credit(event_id, team, player, stat, value=1):
+        contributions.append(dict(event_id=event_id, team=team, player_id=player, stat=stat, value=value))
+        tally = teams.setdefault(team, Counter()) if player is None else players.setdefault((team, player), Counter())
+        tally[stat] += value
+
     for event in events:
+        event_id = event["event_id"]
+        if not event_id or event_id in seen:
+            raise ValueError("Box scores require unique, nonempty event IDs")
+        seen.add(event_id)
         player, team = event["player_id"], event["team"]
         if event["status"] != "CONFIRMED" or team is None:
-            review.append(event["event_id"])
+            review.append(event_id)
             continue
-        keys = []
         stat = event["event_type"]
         if stat == "PASS":
-            if not player or not event["recipient_id"]:
-                review.append(event["event_id"])
+            recipient = event["recipient_id"]
+            if not player or not recipient:
+                review.append(event_id)
                 continue
-            keys.append("passes")
-            received = players.setdefault((team, event["recipient_id"]), Counter())
-            received["passes_received"] += 1
+            if recipient == player:
+                raise ValueError("A pass requires distinct player identities")
+            for actor, field in ((player, "passes"), (recipient, "passes_received")):
+                credit(event_id, team, actor, field)
+                credit(event_id, team, None, field)
         elif stat == "SHOT_ATTEMPT":
-            keys.append("shot_attempts")
-            outcome = event["outcome"]
+            outcome, points = event["outcome"], event["points"]
+            if (outcome not in ("MADE", "MISSED", "UNKNOWN") or
+                    (points is not None and (outcome != "MADE" or type(points) is not int or points not in (1, 2, 3)))):
+                raise ValueError("Inconsistent shot outcome or point value")
+            fields = [("shot_attempts", 1)]
             if outcome in ("MADE", "MISSED"):
-                keys.append(outcome.lower())
-            if outcome == "MADE" and event["points"] is None:
-                keys.append("makes_without_point_value")
+                fields.append((outcome.lower(), 1))
+            if outcome == "MADE":
+                fields.append(("makes_without_point_value", 1) if points is None else ("points", points))
+            if player is None:
+                unattributed.append(event_id)
+            for field, value in fields:
+                credit(event_id, team, None, field, value)
+                if player is not None:
+                    credit(event_id, team, player, field, value)
         else:
             raise ValueError(f"Unknown event type {stat}")
-        cumulative = teams.setdefault(team, Counter())
-        individual = players.setdefault((team, player), Counter()) if player else None
-        if individual is None:
-            unattributed.append(event["event_id"])
-        else:
-            individual.update(keys)
-        cumulative.update(keys)
-        if stat == "PASS":
-            cumulative["passes_received"] += 1
-        if stat == "SHOT_ATTEMPT" and event["outcome"] == "MADE" and event["points"] in (1, 2, 3):
-            if individual is not None:
-                individual["points"] += event["points"]
-            cumulative["points"] += event["points"]
     return dict(players=[dict(team=team, player_id=pid, **{k: tally[k] for k in BOX_FIELDS})
                          for (team, pid), tally in sorted(players.items())],
                 teams=[dict(team=team, **{k: tally[k] for k in BOX_FIELDS}) for team, tally in sorted(teams.items())],
-                review_event_ids=review, unattributed_event_ids=unattributed)
+                review_event_ids=review, unattributed_event_ids=unattributed,
+                contributions=contributions,
+                unavailable_statistics={k: None for k in (
+                    "field_goals_made", "field_goals_attempted", "three_pointers_made", "three_pointers_attempted",
+                    "free_throws_made", "free_throws_attempted", "assists", "offensive_rebounds",
+                    "defensive_rebounds", "steals", "turnovers", "blocks")})
 
 
 def apply_shot_reviews(events, rows, reviews):

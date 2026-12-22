@@ -59,6 +59,13 @@ class BasketballRunTests(unittest.TestCase):
             run(root, root/"automatic", hoop)
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
+            self.assertEqual([c["event_id"] for c in score["contributions"]
+                              if c["stat"] == "points"], ["E0002", "E0002"])
+            self.assertTrue(all(v is None for v in score["unavailable_statistics"].values()))
+            self.assertFalse(any(c["event_id"] in automatic["review_event_ids"]
+                                 for c in automatic["contributions"]))
+            with self.assertRaisesRegex(ValueError, "unique"):
+                box_scores([events[0], events[0]])
             self.assertEqual(len(automatic["review_event_ids"]), 2)
 
     def test_review_confirms_team_attempt_without_fabricating_player(self):
