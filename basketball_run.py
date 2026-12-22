@@ -321,7 +321,8 @@ def review_queue(events, scores, video_start_s):
             player_id=event["player_id"], team=event["team"], outcome=event["outcome"],
             linked_event_ids=[event[key] for key in ("shot_event_id", "pass_event_id") if key in event],
             evidence=event["evidence"],
-            **{key: event[key] for key in ("sender_track_id", "recipient_track_id", "shooter_track_id") if key in event},
+            **{key: event[key] for key in ("sender_track_id", "recipient_track_id", "shooter_track_id",
+                                          "shooter_candidate_id") if key in event},
         ))
     return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
 
@@ -398,7 +399,7 @@ def foreground_shot_candidates(video, camera, balls, observed, events):
 
 
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
-        camera=None, rim_foreground_video=None):
+        camera=None, rim_foreground_video=None, scoreboard=None):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -407,6 +408,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Empty analytics timeline")
     if rim_foreground_video is not None and (camera is None or not sparse_rim_review or oracle is not None):
         raise ValueError("Rim foreground recovery requires moving-camera sparse review and automatic evidence")
+    if scoreboard is not None and oracle is not None:
+        raise ValueError("Scoreboard corroboration requires automatic shot evidence")
     if camera is not None:
         if hoop is not None:
             raise ValueError("Choose either a fixed hoop or moving-camera geometry")
@@ -443,6 +446,14 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         foreground = foreground_shot_candidates(rim_foreground_video, camera, balls, observed, events)
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
+    scoreboard_export = None
+    if scoreboard is not None:
+        from adapters.scoreboard import read_scoreboard
+        from events.scoreboard_scoring import corroborate_shots
+
+        score_video, profile = scoreboard
+        scoreboard_export = read_scoreboard(score_video, observed, json.loads(profile.read_text(encoding="utf-8-sig")))
+        corroborate_shots(events, scoreboard_export["updates"])
     events.extend(review_rebounds(evidence, events))
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     for index, event in enumerate(events, 1):
@@ -492,9 +503,16 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         summary["sparse_rim_review"] = True
     if foreground is not None:
         summary["rim_foreground"] = {key: len(rows) for key, rows in foreground.items()}
+    if scoreboard_export is not None:
+        summary["scoreboard"] = dict(readings=len(scoreboard_export["readings"]),
+                                     updates=len(scoreboard_export["updates"]),
+                                     corroborated=sum(any(row["kind"] == "scoreboard_increase" for row in event["evidence"])
+                                                      for event in events))
     output.mkdir(parents=True, exist_ok=False)
     if foreground is not None:
         (output/"rim_foreground.json").write_text(json.dumps(foreground, indent=2)+"\n", encoding="utf-8")
+    if scoreboard_export is not None:
+        (output/"scoreboard.json").write_text(json.dumps(scoreboard_export, indent=2)+"\n", encoding="utf-8")
     for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
@@ -526,7 +544,11 @@ if __name__ == "__main__":
                         help="replay the saved camera_geometry.parquet alongside the analytics")
     parser.add_argument("--rim-foreground-video", type=Path,
                         help="opt in to recovering native foreground evidence around the moving rim")
+    parser.add_argument("--scoreboard", type=Path, nargs=2, metavar=("VIDEO", "PROFILE"),
+                        help="opt in to corroborating shot candidates with a configured scoreboard")
     args = parser.parse_args()
+    if args.scoreboard and not args.moving_camera:
+        parser.error("scoreboard replay requires saved moving-camera geometry to verify the source")
     if args.hoop and (not all(map(isfinite, args.hoop)) or not (0 <= args.hoop[0] < args.hoop[2] and
                                                                0 <= args.hoop[1] < args.hoop[3])):
         parser.error("hoop requires ordered finite native pixel edges")
@@ -538,11 +560,12 @@ if __name__ == "__main__":
         metadata = table.schema.metadata or {}
         if b"anchor_rims" not in metadata or b"video_sha256" not in metadata:
             parser.error("camera geometry is missing its source or rim metadata")
-        for source in {args.video, args.rim_foreground_video} - {None}:
+        score_video = args.scoreboard[0] if args.scoreboard else None
+        for source in {args.video, args.rim_foreground_video, score_video} - {None}:
             with source.open("rb") as file:
                 if file_digest(file, "sha256").hexdigest().encode() != metadata[b"video_sha256"]:
                     parser.error("video differs from the saved camera source")
         camera = table.to_pylist(), json.loads(metadata[b"anchor_rims"])
     print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
                          sparse_rim_review=args.sparse_rim_review, camera=camera,
-                         rim_foreground_video=args.rim_foreground_video), indent=2))
+                         rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard), indent=2))

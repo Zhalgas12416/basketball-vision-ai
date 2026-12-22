@@ -653,6 +653,27 @@ to `rim_foreground.json`. The recovered positions can support additional
 shot review candidates. The possession timeline and statistical credit use
 their existing evidence requirements.
 
+Recordings with a consistent score overlay can opt into team scoring with
+`--scoreboard-profile $profile` in `video_box_score.py`, or
+`--scoreboard $video $profile` in a moving-camera event replay. A shot must
+have rim evidence and a unique compatible score increase within four seconds.
+The team receives the points. The shooter stays unresolved in the review
+queue and the scoreboard samples and updates are saved in `scoreboard.json`.
+
+The local profile maps `rows` to teams `A` and `B`. Each row supplies
+`box` as four native pixel edges, an ink `threshold`, a `dark_ink` flag,
+`components` as minimum and maximum width, minimum and maximum height,
+and minimum area, and `digit_count` as minimum and maximum glyph count.
+List digit calibration `examples` with native `frame_id` and a `score`
+mapping for both teams. Use examples covering all ten digits. The optional
+`every` sets the native frame sampling stride. The default is eight.
+Compile the profile once to reuse its digit masks with the same overlay.
+
+```powershell
+& $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile
+& $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review --rim-foreground-video $video --scoreboard $video $compiledProfile
+```
+
 The registration assumes that the camera mainly rotates in place. It uses
 static image correspondences, so translation, parallax, occlusion, cuts,
 or a poorly measured court anchor can prevent accurate projection. Treat

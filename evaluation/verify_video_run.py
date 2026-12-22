@@ -96,6 +96,30 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
     status = load(status_path) if status_path.exists() else {}
     if "by_event_input_mode" in status and status["by_event_input_mode"] != review_provenance(events, scores):
         raise ValueError("Event provenance totals differ from the event ledger")
+    if "scoreboard" in status:
+        from adapters.scoreboard import score_updates
+
+        board = load(event_export/"scoreboard.json")
+        readings = board["readings"]
+        reading_ids = [row["frame_id"] for row in readings]
+        if (reading_ids != sorted(set(reading_ids))
+                or any(native.get(row["frame_id"]) != row["timestamp_s"] for row in readings)
+                or list(score_updates(readings)) != board["updates"]):
+            raise ValueError("Scoreboard updates differ from the native score readings")
+        changes = {change["frame_id"]: change for change in board["updates"]}
+        used = set()
+        for event in events:
+            for item in event["evidence"]:
+                if item["kind"] != "scoreboard_increase":
+                    continue
+                frame = item["frame_id"]
+                if (frame in used or changes.get(frame) != item or event["team"] != item["team"]
+                        or event["points"] != item["points"] or event["status"] != "CONFIRMED"
+                        or event["outcome"] != "MADE" or event["player_id"] is not None):
+                    raise ValueError("Scoreboard evidence differs from the credited team scoring")
+                used.add(frame)
+        if status["scoreboard"] != dict(readings=len(readings), updates=len(changes), corroborated=len(used)):
+            raise ValueError("Scoreboard totals differ from the replay report")
     if "rim_foreground" in status:
         foreground = load(event_export/"rim_foreground.json")
         if {key: len(value) for key, value in foreground.items()} != status["rim_foreground"]:
