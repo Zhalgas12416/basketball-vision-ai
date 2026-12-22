@@ -1,0 +1,84 @@
+"""Evaluate exported possession, keeping coverage separate from owner accuracy."""
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+import json
+from pathlib import Path
+
+import pyarrow.parquet as pq
+
+from possession_evaluation import match
+
+
+def evaluate(predictions, players, labels, first_frame):
+    people = defaultdict(list)
+    for player in players:
+        key = player["clip_id"], player["frame_id"]
+        people[key].append(dict(id=player["temp_track_id"], team=player["team"],
+                                official=bool(player.get("reference_role_veto") or player.get("possession_role_veto")),
+                                box=[player[k] for k in ("x1", "y1", "x2", "y2")]))
+    indexed = {(r["clip_id"], int(r["frame_id"])): r for r in predictions}
+    if len(indexed) != len(predictions):
+        raise ValueError("Possession predictions must have unique clip and frame keys")
+    counts, states, details = Counter(), Counter(), []
+    seen = set()
+    for label in labels:
+        key = label["clip_id"], int(label["frame_id"])
+        if key[1] < first_frame or label["state"] == "UNKNOWN":
+            continue
+        if key in seen:
+            raise ValueError("Duplicate possession reference frame")
+        seen.add(key)
+        prediction = indexed.get(key, {})
+        status = prediction.get("possession_status", "OUTSIDE_PREDICTION")
+        states[status] += 1
+        control = status in ("CONFIRMED_IDENTITY", "TEMPORARY_IDENTITY")
+        truth = label["state"] == "CONTROL"
+        counts["reference_frames"] += 1
+        counts["reference_controls"] += truth
+        counts["control_calls"] += control
+        counts["true_control_calls"] += control and truth
+        counts["false_control_calls"] += control and not truth
+        counts["named_control_calls"] += status == "CONFIRMED_IDENTITY"
+        counts["named_true_control_calls"] += truth and status == "CONFIRMED_IDENTITY"
+        counts["abstentions"] += status in ("UNKNOWN", "CONTESTED", "OUTSIDE_PREDICTION")
+        expected = None
+        if truth and all(label.get(k) for k in ("cx", "cy", "height", "team")):
+            expected = match({"people": people[key]}, label)
+        counts["localizable_reference_controls"] += expected is not None
+        if control and expected is not None:
+            counts["localizable_control_calls"] += 1
+            counts["correct_localizable_owner_calls"] += prediction["temporary_track_id"] == expected
+        details.append(dict(clip_id=key[0], frame_id=key[1], reference=label["state"],
+                            status=status, expected_track=expected, track=prediction.get("temporary_track_id"),
+                            named_owner=prediction.get("controller")))
+
+    def ratio(a, b):
+        return counts[a] / counts[b] if counts[b] else None
+
+    return dict(counts=counts, statuses=states,
+                control_precision=ratio("true_control_calls", "control_calls"),
+                control_recall=ratio("true_control_calls", "reference_controls"),
+                named_control_coverage=ratio("named_true_control_calls", "reference_controls"),
+                owner_accuracy_on_localizable_calls=ratio("correct_localizable_owner_calls", "localizable_control_calls"),
+                owner_recall_on_localizable_references=ratio("correct_localizable_owner_calls", "localizable_reference_controls"),
+                rows=details)
+
+
+def read_csv(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("predictions", "players", "labels", "out"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--first-frame", type=int, default=0)
+    args = parser.parse_args()
+    report = evaluate(read_csv(args.predictions), pq.read_table(args.players).to_pylist(),
+                      read_csv(args.labels), args.first_frame)
+    with args.out.open("x", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
