@@ -256,7 +256,8 @@ def render(video, out, frames, players, balls, ref, labels, *, events=()):
                 next_event = next(ordered, None)
             if latest_event and t - latest_event["end_timestamp_s"] <= 1.7:
                 event = latest_event
-                caption = f"{event['event_id']}  {event['event_type'].replace('_', ' ')}  {event['status']}"
+                status = "REVIEWED" if event.get("input_mode") == "reviewed" else event["status"]
+                caption = f"{event['event_id']}  {event['event_type'].replace('_', ' ')}  {status}"
                 if event["outcome"]:
                     caption += f"  {event['outcome']}"
                 cv2.rectangle(rgb, (25, 20), (860, 61), (16, 34, 49), -1)

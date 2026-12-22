@@ -6,7 +6,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import possession_rows, run
+from basketball_run import apply_shot_reviews, box_scores, possession_rows, run
 
 
 class BasketballRunTests(unittest.TestCase):
@@ -60,3 +60,22 @@ class BasketballRunTests(unittest.TestCase):
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
             self.assertEqual(len(automatic["review_event_ids"]), 2)
+
+    def test_review_confirms_team_attempt_without_fabricating_player(self):
+        rows = [dict(frame_id=i, timestamp_s=i*.04) for i in range(10)]
+        event = dict(event_id="E0001", event_type="SHOT_ATTEMPT", status="REVIEW", outcome="UNKNOWN",
+                     start_frame_id=3, end_frame_id=6, player_id=None, team=None, evidence=[])
+        review = dict(candidate_start_frame_id=3, start_frame_id=1, end_frame_id=7,
+                      team="B", outcome="MISSED", source="review fixture", evidence_frames=[1, 6, 7])
+        for invalid in (dict(review, end_frame_id=5), dict(review, point_value=2),
+                        dict(review, player_id="A#2"), dict(review, evidence_frames=[1, 7, 99])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                apply_shot_reviews([dict(event)], rows, [invalid])
+        self.assertEqual(box_scores([event])["review_event_ids"], ["E0001"])
+        apply_shot_reviews([event], rows, [review])
+        score = box_scores([event])
+        self.assertEqual(score["players"], [])
+        self.assertEqual(score["teams"][0]["shot_attempts"], 1)
+        self.assertEqual(score["teams"][0]["missed"], 1)
+        self.assertEqual(score["unattributed_event_ids"], ["E0001"])
+        self.assertEqual([r["frame_id"] for r in event["evidence"]], [1, 6, 7])

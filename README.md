@@ -591,6 +591,15 @@ when known, point_value on the release frame. Unknown values can be null.
 Review events do not contribute to the box score. Uncertainty and evidence
 coverage are reported alongside the counts.
 
+After local visual review, supply `--reviewed-events $shotReviews`. Each JSON
+entry identifies the existing review candidate by candidate_start_frame_id,
+provides the enclosing start_frame_id and end_frame_id, and records team,
+outcome, source, and evidence_frames including both endpoints. An optional
+player_id can attribute the attempt when the jersey is verified. An optional
+point_value can score a verified make. Reviewed events retain their own
+provenance. An unresolved shooter can contribute to team totals without
+contributing to an individual box score.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached
