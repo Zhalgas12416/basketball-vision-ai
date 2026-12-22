@@ -11,17 +11,18 @@ from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores
 
 class BasketballRunTests(unittest.TestCase):
     def test_uncertainty_disallows_grace_and_unresolved_actor_in_counted_events(self):
-        states = ["PLAYER_CONTROL", "PLAYER_CONTROL", "CONTROL_GRACE", "CONTESTED", "MISSING", "UNASSIGNED"]
+        states = ["PLAYER_CONTROL", "PLAYER_CONTROL", "CONTROL_GRACE", "CONTESTED", "MISSING", "UNASSIGNED", "IN_FLIGHT", "EXCLUDED"]
         timeline = [dict(clip_id="game", frame_id=i, timestamp_s=i*.04, state=s, controller=pid)
-                    for i, (s, pid) in enumerate(zip(states, ["A#2", "D2", "A#2", None, None, None]))]
+                    for i, (s, pid) in enumerate(zip(states, ["A#2", "D2", "A#2", None, None, None, None, None]))]
         players = [dict(clip_id="game", frame_id=i, player_id=pid, persistent_id=stable, temp_track_id="D2", team="A")
                    for i, (pid, stable) in enumerate([("A#2", "A#2"), ("D2", None), ("A#2", "A#2")])]
         ball = [dict(**{k: row[k] for k in ("clip_id", "frame_id", "timestamp_s")},
                      accepted=i != 2, raw_u=12., raw_v=24.) for i, row in enumerate(timeline)]
         result = possession_rows(timeline, players, ball)
         self.assertEqual([row["possession_status"] for row in result],
-                         ["CONFIRMED_IDENTITY", "TEMPORARY_IDENTITY", "UNKNOWN", "CONTESTED", "UNKNOWN", "NO_CONTROL"])
-        self.assertEqual([row["controller"] for row in result], ["A#2", None, None, None, None, None])
+                         ["CONFIRMED_IDENTITY", "TEMPORARY_IDENTITY", "UNKNOWN", "CONTESTED", "UNKNOWN", "LOOSE_BALL",
+                          "POSSIBLE_FLIGHT", "EXCLUDED_NEAR_BALL"])
+        self.assertEqual([row["controller"] for row in result], ["A#2", None, None, None, None, None, None, None])
         self.assertIsNone(result[2]["ball_u"])
 
     def test_oracle_exports_a_pass_make_and_miss_with_traceable_points(self):

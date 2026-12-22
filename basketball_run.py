@@ -15,9 +15,9 @@ from events.basketball_events import recognize_events, review_assists, review_re
 
 STATE_LABELS = {
     "CONTESTED": "CONTESTED",
-    "UNASSIGNED": "NO_CONTROL",
-    "IN_FLIGHT": "NO_CONTROL",
-    "EXCLUDED": "NO_CONTROL",
+    "UNASSIGNED": "LOOSE_BALL",
+    "IN_FLIGHT": "POSSIBLE_FLIGHT",
+    "EXCLUDED": "EXCLUDED_NEAR_BALL",
 }
 BOX_FIELDS = ("passes", "passes_received", "shot_attempts", "made", "missed", "points", "makes_without_point_value")
 SHOT_SPLITS = ("field_goals", "three_pointers", "free_throws")
