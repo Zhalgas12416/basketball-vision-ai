@@ -61,3 +61,6 @@ class VideoBoxScoreTests(unittest.TestCase):
             output = events(path/"analytics", path/"events")
             self.assertGreater(output["possession_coverage"]["CONFIRMED_IDENTITY"], 0)
             self.assertEqual(output["confirmed_points"], 0)
+            invalid = [dict(frame_id=i, timestamp_s=i/60 + .01) for i in range(8)]
+            with self.assertRaisesRegex(ValueError, "native analytics timeline"):
+                events(path/"analytics", path/"invalid", camera=(invalid, {}))

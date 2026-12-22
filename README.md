@@ -636,6 +636,13 @@ frame. Rims come from calibrated anchor views. Geometric shot review uses
 continuous evidence from one anchor at a time and keeps native evidence
 coordinates in the event ledger.
 
+To compare event rules on completed moving-camera analytics without running
+perception again, replay the saved geometry with the event CLI.
+
+```powershell
+& $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review
+```
+
 The registration assumes that the camera mainly rotates in place. It uses
 static image correspondences, so translation, parallax, occlusion, cuts,
 or a poorly measured court anchor can prevent accurate projection. Treat

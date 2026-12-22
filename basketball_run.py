@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from hashlib import file_digest
 import csv
 from math import isfinite
 import json
@@ -363,6 +364,14 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     observed = possession_rows(timeline, players, balls)
     if not observed:
         raise ValueError("Empty analytics timeline")
+    if camera is not None:
+        if hoop is not None:
+            raise ValueError("Choose either a fixed hoop or moving-camera geometry")
+        if len(camera[0]) != len(observed) or any(
+            a["frame_id"] != b["frame_id"] or abs(a["timestamp_s"] - b["timestamp_s"]) > 1e-6
+            for a,b in zip(camera[0], observed)
+        ):
+            raise ValueError("Camera geometry must match the native analytics timeline")
     if oracle is not None:
         evidence = json.loads(oracle.read_text(encoding="utf-8"))
         aligned = {(r["frame_id"], r["timestamp_s"]) for r in observed}
@@ -463,9 +472,24 @@ if __name__ == "__main__":
     parser.add_argument("--reviewed-events", type=Path, help="local native-frame reviews of candidates and missed events")
     parser.add_argument("--sparse-rim-review", action="store_true",
                         help="queue observed rim crossings separated by a brief evidence gap")
+    parser.add_argument("--moving-camera", action="store_true",
+                        help="replay the saved camera_geometry.parquet alongside the analytics")
     args = parser.parse_args()
     if args.hoop and (not all(map(isfinite, args.hoop)) or not (0 <= args.hoop[0] < args.hoop[2] and
                                                                0 <= args.hoop[1] < args.hoop[3])):
         parser.error("hoop requires ordered finite native pixel edges")
+    camera = None
+    if args.moving_camera:
+        if args.hoop is not None:
+            parser.error("moving-camera replay uses saved rim geometry")
+        table = pq.read_table(args.analytics/"camera_geometry.parquet")
+        metadata = table.schema.metadata or {}
+        if b"anchor_rims" not in metadata or b"video_sha256" not in metadata:
+            parser.error("camera geometry is missing its source or rim metadata")
+        if args.video:
+            with args.video.open("rb") as file:
+                if file_digest(file, "sha256").hexdigest().encode() != metadata[b"video_sha256"]:
+                    parser.error("render video differs from the saved camera source")
+        camera = table.to_pylist(), json.loads(metadata[b"anchor_rims"])
     print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
-                         sparse_rim_review=args.sparse_rim_review), indent=2))
+                         sparse_rim_review=args.sparse_rim_review, camera=camera), indent=2))
