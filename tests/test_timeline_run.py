@@ -4,9 +4,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from adapters.base_tracker import Observation
-from timeline_run import arrays, assemble, controls, join, reconstruct, write_csv
+from timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, write_csv
 
 
 def frame(i, visible=True):
@@ -61,3 +63,31 @@ class TimelineTests(unittest.TestCase):
                     "frame_id,timestamp_s,temp_track_id,player_id\n"+"0,0.1,D2,A#8\n"*count)
                 with self.assertRaisesRegex(ValueError, msg):
                     join(path, path, model)
+
+    def test_experimental_roles_and_persistent_ids_feed_native_analytics(self):
+        ref = {"clip_id": "clip", "frame_id": 0, "image_size": [120, 120],
+               "region": [0, 0, 120, 120], "units": "test"}
+        model = {"reference": ref, "image_to_court": np.eye(3)}
+        with TemporaryDirectory() as folder, patch("timeline_run.frame_groups", return_value=[frame(0)]):
+            path = Path(folder)
+            metadata = dict(frame_id=0, timestamp_s=0., width=120, height=120)
+            pq.write_table(pa.Table.from_pylist([metadata]), path/"frames.parquet")
+            row = dict(frame_id=0, timestamp_s=0., box=[10, 10, 50, 110], original_source="synthetic",
+                       confidence_detector=1., team="A", temp_track_id="D1", player_id="A#8")
+            official = dict(row, team="NONPLAYER", temp_track_id="D2", player_id="D2")
+            pq.write_table(pa.Table.from_pylist([row, official]), path/"team_timeline.parquet")
+            seq, players, teams = join_experimental(path, path, model)
+            self.assertEqual([(p.temp_track_id, p.label) for p in seq[0][0]],
+                             [("A#8", "player"), ("D2", "referee")])
+            self.assertEqual([(p["temp_track_id"], p["persistent_id"]) for p in players], [("D1", "A#8")])
+            self.assertEqual(teams, {"A#8": "A"})
+            self.assertEqual((players[0]["X"], players[0]["Y"]), (30., 110.))
+
+            duplicate = dict(row, temp_track_id="D3")
+            pq.write_table(pa.Table.from_pylist([row, duplicate]), path/"team_timeline.parquet")
+            with self.assertRaisesRegex(ValueError, "Duplicate experimental player identity"):
+                join_experimental(path, path, model)
+
+            pq.write_table(pa.Table.from_pylist([dict(metadata, timestamp_s=.1)]), path/"frames.parquet")
+            with self.assertRaisesRegex(ValueError, "matching native frame"):
+                join_experimental(path, path, model)

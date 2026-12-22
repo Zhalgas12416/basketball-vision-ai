@@ -537,6 +537,20 @@ no competing track claim in the interval. Re-entry is limited to six seconds
 after the last box on the original track. It augments `player_id` and
 preserves `live_id` and the original temporary tracks.
 
+Export the opt-in player timeline through the existing court, ball and
+possession analysis using the complete interval from an aligned ball cache.
+Supply the ball cache from the same video. The experimental run may cover
+additional frames beyond the ball interval.
+
+```powershell
+& $python timeline_run.py --experimental-players $out --ball $ballCache --labels $ballLabels --split 588 --method gap_ca --out $analytics
+```
+
+The export uses retrospective IDs when available and retains temporary IDs
+otherwise. A row marked `NONPLAYER` can veto a nearby possession claim and
+is excluded from the player export. The integrated role policy still missed
+a referee on the continuous test, so its possession output remains experimental.
+
 ## Optional player recovery and identity audit
 
 This pass consumes the original timeline, native-pixel player boxes and cached

@@ -3,7 +3,8 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 from dataclasses import replace
-from itertools import product
+from hashlib import file_digest
+from itertools import product, zip_longest
 import json
 from pathlib import Path
 import re
@@ -13,7 +14,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from analysis_run import aligned_frames
+from adapters.base_tracker import Observation
+from analysis_run import aligned_frames, frame_groups
 from configs import trajectory as cfg
 from events.possession import possessions
 from geometry.calibration import fit_calibration
@@ -78,7 +80,6 @@ def join(run, ball_run, model, roles=None):
                 raise ValueError("Invalid role interval")
             officials[r["temp_track_id"]].append((first, last))
     sequence, players, teams = [], [], {}
-    left, bottom, right, top = ref["region"]
     for people, ball in aligned_frames(run, ball_run, ref):
         fid = ball.frame_id
         if fid != ref["frame_id"] + len(sequence):
@@ -99,31 +100,89 @@ def join(run, ball_run, model, roles=None):
                 corrected.append(replace(person, label="referee"))
                 continue
             team = item["team"] or None
-            match = re.fullmatch(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?", pid)
-            if match and match[1] != team:
-                raise ValueError("Stitched team mismatch")
-            if pid not in teams:
-                teams[pid] = team
-            elif teams[pid] != team:
-                teams[pid] = None
+            players.append(project_player(person, ball, model, tid, item["segment"] or None, team, teams))
             corrected.append(person)
-            x1, y1, x2, y2 = person.bbox_xyxy
-            foot = foot_points([person.bbox_xyxy])
-            x, y = project_points(foot, model["image_to_court"])[0]
-            players.append(dict(**key(ball), player_id=pid, temp_track_id=tid,
-                                segment=item["segment"] or None, team=team,
-                                persistent_id=pid if match else None,
-                                jersey=match[2] if match else None,
-                                player_source=person.source, player_score=person.confidence,
-                                x1=x1, y1=y1, x2=x2, y2=y2,
-                                foot_u=float(foot[0, 0]), foot_v=float(foot[0, 1]),
-                                X=float(x), Y=float(y), units=ref["units"],
-                                inside_region=bool(left <= x <= right and bottom <= y <= top)))
         sequence.append((corrected, ball))
     if identities:
         raise ValueError("Unmatched player identity rows")
     return sequence, players, teams
 
+
+
+def project_player(person, ball, model, track, segment, team, teams):
+    pid = person.temp_track_id
+    match = re.fullmatch(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?", pid)
+    if match and match[1] != team:
+        raise ValueError("Stitched team mismatch")
+    if pid not in teams:
+        teams[pid] = team
+    elif teams[pid] != team:
+        teams[pid] = None
+    x1, y1, x2, y2 = person.bbox_xyxy
+    foot = foot_points([person.bbox_xyxy])
+    x, y = project_points(foot, model["image_to_court"])[0]
+    ref = model["reference"]
+    left, bottom, right, top = ref["region"]
+    return dict(**key(ball), player_id=pid, temp_track_id=track, segment=segment, team=team,
+                persistent_id=pid if match else None, jersey=match[2] if match else None,
+                player_source=person.source, player_score=person.confidence,
+                x1=x1, y1=y1, x2=x2, y2=y2, foot_u=float(foot[0, 0]), foot_v=float(foot[0, 1]),
+                X=float(x), Y=float(y), units=ref["units"],
+                inside_region=bool(left <= x <= right and bottom <= y <= top))
+
+
+def join_experimental(run, ball_run, model):
+    """Join the complete ball interval to a covering experimental player run."""
+    metadata = pq.read_table(run/"frames.parquet").to_pylist()
+    frames = {f["frame_id"]: f for f in metadata}
+    if len(frames) != len(metadata):
+        raise ValueError("Duplicate experimental frame metadata")
+    by_frame = defaultdict(list)
+    for row in pq.read_table(run/"team_timeline.parquet").to_pylist():
+        frame = frames.get(row["frame_id"])
+        if frame is None or not np.isclose(row["timestamp_s"], frame["timestamp_s"], rtol=0, atol=1e-6):
+            raise ValueError("Experimental player row has no matching native frame")
+        by_frame[row["frame_id"]].append(row)
+    sequence, players, teams = [], [], {}
+    ref = model["reference"]
+    for _, ball in frame_groups(ball_run, ref):
+        fid = ball.frame_id
+        frame = frames.get(fid)
+        if fid != ref["frame_id"] + len(sequence) or frame is None or not np.isclose(
+                frame["timestamp_s"], ball.timestamp_s, rtol=0, atol=1e-6):
+            raise ValueError(f"Experimental and ball caches differ at native frame {fid}")
+        width, height = frame["width"], frame["height"]
+        if [width, height] != ref["image_size"]:
+            raise ValueError(f"Experimental and ball image sizes differ at frame {fid}")
+        people, seen_tracks, seen_ids = [], set(), set()
+        for row in by_frame[fid]:
+            track = row["temp_track_id"]
+            if not track or track in seen_tracks:
+                raise ValueError(f"Duplicate or empty temporary track at frame {fid}")
+            seen_tracks.add(track)
+            team = row["team"]
+            box = tuple(row["box"])
+            if not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height):
+                raise ValueError(f"Experimental player box outside raster at frame {fid}")
+            if team == "NONPLAYER":
+                # The possession engine uses this role to prevent a nearby
+                # excluded person from granting control to a legitimate player.
+                people.append(Observation(ball.clip_id, fid, ball.timestamp_s, "referee", box,
+                                          row["original_source"], temp_track_id=track))
+                continue
+            pid = row.get("player_id") or track
+            if pid in seen_ids:
+                raise ValueError(f"Duplicate experimental player identity at frame {fid}")
+            seen_ids.add(pid)
+            person = Observation(ball.clip_id, fid, ball.timestamp_s, "player", box,
+                                 row["original_source"], confidence=row["confidence_detector"],
+                                 temp_track_id=pid)
+            players.append(project_player(person, ball, model, track, None, team if team in ("A", "B") else None, teams))
+            people.append(person)
+        sequence.append((people, ball))
+    if not sequence:
+        raise ValueError("Empty experimental analytics interval")
+    return sequence, players, teams
 
 def arrays(sequence):
     t = np.array([b.timestamp_s for _, b in sequence])
@@ -292,9 +351,21 @@ def peak_memory():
 
 def process(args):
     start = perf_counter()
-    model = calibration(args.players, args.landmarks)
+    experimental = getattr(args, "experimental_players", None)
+    players_path = experimental or args.players
+    if experimental and args.roles:
+        raise ValueError("Experimental player runs carry their own role decisions")
+    model = calibration(args.ball if experimental else players_path, args.landmarks)
     ref = model["reference"]
-    sequence, players, teams = join(args.players, args.ball, model, args.roles)
+    if experimental:
+        if args.video:
+            saved = json.loads((experimental/"summary.json").read_text(encoding="utf-8"))
+            with args.video.open("rb") as video:
+                if file_digest(video, "sha256").hexdigest() != saved["video_sha256"]:
+                    raise ValueError("Render video differs from the experimental source")
+        sequence, players, teams = join_experimental(experimental, args.ball, model)
+    else:
+        sequence, players, teams = join(players_path, args.ball, model, args.roles)
     t, z = arrays(sequence)
     truth, states = labels_for(args.labels, sequence)
     first = sequence[0][1].frame_id
@@ -311,7 +382,12 @@ def process(args):
         if path == args.ball:
             raw = z
         else:
-            _, raw = arrays(list(aligned_frames(args.players, path, ref)))
+            compared = frame_groups(path, ref) if experimental else aligned_frames(players_path, path, ref)
+            compared = list(compared)
+            for (_, expected), (_, other) in zip(sequence, compared, strict=True):
+                if expected.frame_id != other.frame_id or abs(expected.timestamp_s - other.timestamp_s) > 1e-6:
+                    raise ValueError("Comparison ball stream differs from the native interval")
+            _, raw = arrays(compared)
         audit[path.name] = dict(observations=int(np.isfinite(raw[:, 0]).sum()))
         for name, s in [("calibration", slice(0, cut)), ("evaluation", slice(cut, None))]:
             for row in evaluate(t[s], raw[s], truth[s], methods, options):
@@ -343,7 +419,7 @@ def process(args):
                                   and r["period"] == "evaluation" and r["method"] == args.method),
                   clip_id=ref["clip_id"], first=first, last=sequence[-1][1].frame_id,
                   split=args.split, frames=len(t), player_rows=len(players), flat_rows=len(flat),
-                  players=args.players.name, source=args.ball.name, sources=audit,
+                  players=players_path.name, source=args.ball.name, sources=audit,
                   raw_detections=raw_count, raw_coverage=raw_count/len(t),
                   method=args.method, provenance=dict(Counter(str(v) for v in result["provenance"])),
                   coverage=float(np.isfinite(result["xy"][:, 0]).mean()),
@@ -356,6 +432,9 @@ def process(args):
                   player_rows_outside_region=sum(not p["inside_region"] for p in players),
                   observed_states=dict(Counter(r["state"] for r in timeline)),
                   role_exclusions=sum(p.label == "referee" for group, _ in sequence for p in group))
+    if experimental:
+        report["player_cache"] = "experimental_offline"
+        report["experimental_frames_outside_interval"] = pq.read_metadata(experimental/"frames.parquet").num_rows - len(t)
     if args.video:
         from visualization.timeline import render
         labels = {first+i: tuple(point) for i, point in enumerate(truth) if np.isfinite(point).all()}
@@ -368,8 +447,12 @@ def process(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("players", "ball", "out", "labels", "landmarks", "roles", "video"):
-        parser.add_argument("--"+arg, type=Path, required=arg in ("players", "ball", "out", "labels"))
+    player_source = parser.add_mutually_exclusive_group(required=True)
+    player_source.add_argument("--players", type=Path)
+    player_source.add_argument("--experimental-players", type=Path,
+                               help="experimental_pipeline.py result directory with role and optional jersey IDs")
+    for arg in ("ball", "out", "labels", "landmarks", "roles", "video"):
+        parser.add_argument("--"+arg, type=Path, required=arg in ("ball", "out", "labels"))
     parser.add_argument("--compare", nargs="*", type=Path, default=[])
     parser.add_argument("--split", type=int, required=True)
     parser.add_argument("--method", choices=cfg.METHODS, default="gap_ca")
