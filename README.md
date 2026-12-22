@@ -644,6 +644,15 @@ perception again, replay the saved geometry with the event CLI.
 & $python -m evaluation.verify_video_run $result --event-export $newEvents
 ```
 
+To request additional native ball observations in short gaps around a moving
+rim, add `--rim-foreground-video $video` to the event replay or
+`--rim-foreground-recovery` to the integrated run. Use this with
+`--sparse-rim-review` and moving-camera geometry. The replay checks the video
+against the saved source hash and writes the exact requests and observations
+to `rim_foreground.json`. The recovered positions can support additional
+shot review candidates. The possession timeline and statistical credit use
+their existing evidence requirements.
+
 The registration assumes that the camera mainly rotates in place. It uses
 static image correspondences, so translation, parallax, occlusion, cuts,
 or a poorly measured court anchor can prevent accurate projection. Treat

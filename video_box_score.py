@@ -104,7 +104,8 @@ def load_perception_cache(cache, video, policy, model, end):
 
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False, camera_timeline=None, rim_ball=False):
+        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False,
+        camera_timeline=None, rim_ball=False, rim_foreground=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -112,6 +113,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         raise ValueError("Select a native interval longer than the 0.8-second team calibration")
     if rim_ball and camera_timeline is None:
         raise ValueError("Rim ball fallback requires a moving-camera timeline")
+    if rim_foreground and (camera_timeline is None or not sparse_rim_review):
+        raise ValueError("Rim foreground recovery requires moving-camera sparse review")
     if camera_timeline is not None and (hoop is not None or ball_roi is not None):
         raise ValueError("Moving-camera runs require full-frame ball search and per-frame rims")
     width, height = ref["image_size"]
@@ -158,7 +161,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         copyfile(camera_timeline, analytics/"camera_geometry.parquet")
     event_start = perf_counter()
     result = export_events(analytics, events, hoop, video=video if render else None,
-                           reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review, camera=camera)
+                           reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review, camera=camera,
+                           rim_foreground_video=video if rim_foreground else None)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -200,10 +204,12 @@ if __name__ == "__main__":
                         help="queue observed rim crossings separated by a brief evidence gap")
     parser.add_argument("--camera-timeline", type=Path, help="native geometry exported by geometry.moving_camera")
     parser.add_argument("--rim-ball-fallback", action="store_true", help="fill ball gaps with the moving rim crop")
+    parser.add_argument("--rim-foreground-recovery", action="store_true",
+                        help="recover native foreground evidence inside observed gaps near the moving rim")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
                          reviewed_events=args.reviewed_events, perception_cache=args.perception_cache,
                          dark_lower_leg_veto=args.dark_lower_leg_veto,
                          sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline,
-                         rim_ball=args.rim_ball_fallback), indent=2))
+                         rim_ball=args.rim_ball_fallback, rim_foreground=args.rim_foreground_recovery), indent=2))

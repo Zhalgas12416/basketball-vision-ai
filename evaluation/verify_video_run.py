@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from hashlib import file_digest
 import json
+from math import isfinite
 from pathlib import Path
 
 import av
@@ -95,6 +96,33 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
     status = load(status_path) if status_path.exists() else {}
     if "by_event_input_mode" in status and status["by_event_input_mode"] != review_provenance(events, scores):
         raise ValueError("Event provenance totals differ from the event ledger")
+    if "rim_foreground" in status:
+        foreground = load(event_export/"rim_foreground.json")
+        if {key: len(value) for key, value in foreground.items()} != status["rim_foreground"]:
+            raise ValueError("Rim foreground totals differ from the replay report")
+        raw = {row["frame_id"]: row for row in pq.read_table(
+            run/"analytics/ball_trajectory.parquet", columns=["frame_id", "raw_u", "accepted"]).to_pylist()}
+        allowed = set()
+        for request in foreground["requests"]:
+            before, after = request["before_frame_id"], request["after_frame_id"]
+            duration = native[after] - native[before]
+            if not .12 < duration <= .66 or not raw[before]["accepted"] or not raw[after]["accepted"]:
+                raise ValueError("Rim foreground request lacks a valid observed bracket")
+            frames = set(range(before+1, after))
+            if allowed & frames or any(raw[i]["raw_u"] is not None for i in frames):
+                raise ValueError("Rim foreground request repeats or overwrites an observation")
+            allowed.update(frames)
+        supplements = {}
+        for observation in foreground["observations"]:
+            frame = observation["frame_id"]
+            if (frame not in allowed or frame in supplements or native[frame] != observation["timestamp_s"]
+                    or not all(isfinite(observation[key]) for key in ("ball_u", "ball_v", "foreground_score"))):
+                raise ValueError("Invalid native rim foreground observation")
+            supplements[frame] = observation
+        for event in events:
+            for item in event["evidence"]:
+                if item["kind"] == "rim_foreground" and supplements.get(item["frame_id"]) != item:
+                    raise ValueError("Event rim foreground evidence differs from its observation")
     video = event_export/"annotated_tracking.mp4"
     rendered_frames = maximum_error_s = None
     if video.exists():

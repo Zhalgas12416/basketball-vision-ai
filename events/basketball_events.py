@@ -266,7 +266,7 @@ def review_rim_approaches(frames, hoop, attributed_events):
         reported = True
         supported.clear()
 
-def review_sparse_rim_crossings(frames, hoop, events):
+def review_sparse_rim_crossings(frames, hoop, events, *, include_recovered=False):
     """Flag observed descent on both sides of a brief rim-height gap."""
     if hoop is None:
         return
@@ -302,7 +302,10 @@ def review_sparse_rim_crossings(frames, hoop, events):
         if recent:
             above = recent[-1]
             gap = now - above["timestamp_s"]
-            if (config.CONTROL_MAX_STEP_S < gap <= .30
+            recovered = include_recovered and any(
+                row.get("ball_source") == "rim_foreground" for row in (above, frame))
+            minimum_gap = 0 if recovered else config.CONTROL_MAX_STEP_S
+            if (minimum_gap < gap <= .30
                     and rim - 1.25 * width <= _point(above)[1] < rim <= point[1] <= rim + width):
                 before = next((item for item in reversed(recent[:-1])
                                if _point(above)[1] - _point(item)[1] >= .18 * width

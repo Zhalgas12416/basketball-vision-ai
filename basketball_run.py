@@ -357,13 +357,56 @@ def shot_candidates(evidence, hoop, events, temporary, sparse_rim_review):
         events.extend(review_sparse_rim_crossings(evidence, hoop, events))
 
 
-def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False, camera=None):
+def foreground_shot_candidates(video, camera, balls, observed, events):
+    """Request native foreground evidence for shots without changing possession or passes."""
+    import numpy as np
+
+    from adapters.rim_foreground import recover
+    from geometry.moving_camera import rim_segments
+
+    geometry, anchor_rims = camera
+    points = np.asarray([(row["raw_u"], row["raw_v"]) for row in balls], dtype=float)
+    requests, recovered = recover(video, geometry, points, [row["accepted"] for row in balls])
+    rows = list(observed)
+    additions = {}
+    for index, hit in recovered.items():
+        row = observed[index]
+        if row["state"] != "MISSING" or row["ball_u"] is not None:
+            continue
+        rows[index] = dict(row, ball_u=hit.u, ball_v=hit.v, state="UNASSIGNED", ball_source="rim_foreground")
+        additions[row["frame_id"]] = dict(kind="rim_foreground", frame_id=row["frame_id"],
+                                           timestamp_s=row["timestamp_s"], ball_u=hit.u, ball_v=hit.v,
+                                           foreground_score=hit.foreground_score)
+    for segment, rim in rim_segments(rows, geometry, anchor_rims, bridge_missing_frame=True):
+        candidates = list(review_rim_approaches(segment, rim, events))
+        candidates.extend(review_sparse_rim_crossings(segment, rim, [*events, *candidates],
+                                                       include_recovered=True))
+        for event in candidates:
+            start, end = event["start_frame_id"], event["end_frame_id"]
+            support = [row for frame, row in additions.items() if start <= frame <= end]
+            if not support or any(other["event_type"] in ("SHOT_ATTEMPT", "PASS")
+                                  and other["start_frame_id"] <= end and other["end_frame_id"] >= start
+                                  for other in events):
+                continue
+            event["evidence"].extend(support)
+            events.append(event)
+    return dict(
+        requests=[dict(reason="observed_rim_bracket", before_frame_id=observed[gap.before]["frame_id"],
+                       after_frame_id=observed[gap.after]["frame_id"]) for gap in requests],
+        observations=list(additions.values()),
+    )
+
+
+def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
+        camera=None, rim_foreground_video=None):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
     observed = possession_rows(timeline, players, balls)
     if not observed:
         raise ValueError("Empty analytics timeline")
+    if rim_foreground_video is not None and (camera is None or not sparse_rim_review or oracle is not None):
+        raise ValueError("Rim foreground recovery requires moving-camera sparse review and automatic evidence")
     if camera is not None:
         if hoop is not None:
             raise ValueError("Choose either a fixed hoop or moving-camera geometry")
@@ -395,6 +438,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                     # Camera registration supports a review hypothesis only.
                     event.update(status="REVIEW", points=None)
                     events.append(event)
+    foreground = None
+    if rim_foreground_video is not None:
+        foreground = foreground_shot_candidates(rim_foreground_video, camera, balls, observed, events)
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     events.extend(review_rebounds(evidence, events))
@@ -444,7 +490,11 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         summary["by_event_input_mode"] = review_provenance(events, scores)
     if sparse_rim_review:
         summary["sparse_rim_review"] = True
+    if foreground is not None:
+        summary["rim_foreground"] = {key: len(rows) for key, rows in foreground.items()}
     output.mkdir(parents=True, exist_ok=False)
+    if foreground is not None:
+        (output/"rim_foreground.json").write_text(json.dumps(foreground, indent=2)+"\n", encoding="utf-8")
     for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
@@ -474,6 +524,8 @@ if __name__ == "__main__":
                         help="queue observed rim crossings separated by a brief evidence gap")
     parser.add_argument("--moving-camera", action="store_true",
                         help="replay the saved camera_geometry.parquet alongside the analytics")
+    parser.add_argument("--rim-foreground-video", type=Path,
+                        help="opt in to recovering native foreground evidence around the moving rim")
     args = parser.parse_args()
     if args.hoop and (not all(map(isfinite, args.hoop)) or not (0 <= args.hoop[0] < args.hoop[2] and
                                                                0 <= args.hoop[1] < args.hoop[3])):
@@ -486,10 +538,11 @@ if __name__ == "__main__":
         metadata = table.schema.metadata or {}
         if b"anchor_rims" not in metadata or b"video_sha256" not in metadata:
             parser.error("camera geometry is missing its source or rim metadata")
-        if args.video:
-            with args.video.open("rb") as file:
+        for source in {args.video, args.rim_foreground_video} - {None}:
+            with source.open("rb") as file:
                 if file_digest(file, "sha256").hexdigest().encode() != metadata[b"video_sha256"]:
-                    parser.error("render video differs from the saved camera source")
+                    parser.error("video differs from the saved camera source")
         camera = table.to_pylist(), json.loads(metadata[b"anchor_rims"])
     print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
-                         sparse_rim_review=args.sparse_rim_review, camera=camera), indent=2))
+                         sparse_rim_review=args.sparse_rim_review, camera=camera,
+                         rim_foreground_video=args.rim_foreground_video), indent=2))

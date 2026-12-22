@@ -74,6 +74,17 @@ class BasketballEventsTests(unittest.TestCase):
                         [sample(0, (92, 24)), *frames[1:]]):
             self.assertEqual(list(review_sparse_rim_crossings(invalid, hoop, [])), [])
 
+    def test_short_rim_crossing_needs_opt_in_observed_recovery(self):
+        hoop = (90, 38, 110, 42)
+        frames = [sample(0, (92, 26)), sample(1, (97, 35), ball_source="rim_foreground"),
+                  sample(2, None, state="MISSING"), sample(3, (100, 43)), sample(4, (101, 49))]
+        self.assertEqual(list(review_sparse_rim_crossings(frames, hoop, [])), [])
+        candidate, = review_sparse_rim_crossings(frames, hoop, [], include_recovered=True)
+        self.assertEqual((candidate["status"], candidate["outcome"], candidate["points"]),
+                         ("REVIEW", "UNKNOWN", None))
+        del frames[1]["ball_source"]
+        self.assertEqual(list(review_sparse_rim_crossings(frames, hoop, [], include_recovered=True)), [])
+
     def test_missing_contested_and_opponent_transfers_are_not_passes(self):
         release = sample(0, (10, 40), "A#1")
         receive = sample(3, (63, 41), "A#2")

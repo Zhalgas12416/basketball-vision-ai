@@ -1,6 +1,6 @@
 """Stream full-size RGB frames on the recording's own presentation timeline."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from math import isfinite
@@ -20,7 +20,8 @@ class VideoFrame:
 
 
 def iter_frames(
-    path: str | Path, start_s: float = 0.0, end_s: float | None = None, *, every: int = 1
+    path: str | Path, start_s: float = 0.0, end_s: float | None = None, *, every: int = 1,
+    frame_ids: Collection[int] | None = None,
 ) -> Iterator[VideoFrame]:
     """Yield every nth frame in [start_s, end_s), starting with the first in range.
 
@@ -63,7 +64,7 @@ def iter_frames(
                 break
             if first_in_range is None:
                 first_in_range = index
-            if (index - first_in_range) % every == 0:
+            if (index - first_in_range) % every == 0 and (frame_ids is None or index in frame_ids):
                 ok, bgr = video.retrieve()              # (height, width, 3)
                 if not ok:
                     raise ValueError(f"Cannot retrieve frame {index}")
