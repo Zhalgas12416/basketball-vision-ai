@@ -26,16 +26,17 @@ def source_frames(video, start, end):
                 yield index, seconds, frame.width, frame.height
 
 
-def check(run, perception_cache=None, source_video=None):
+def check(run, perception_cache=None, source_video=None, *, event_export=None):
     def load(path):
-        return json.loads((run/path).read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
 
     perception = perception_cache or run/"perception"
+    event_export = event_export or run/"events"
     timing = pq.read_table(perception/"frames.parquet").to_pylist()
     if not timing:
         raise ValueError("Empty native timeline")
     native = {r["frame_id"]: r["timestamp_s"] for r in timing}
-    summary = load("summary.json")
+    summary = load(run/"summary.json")
     if source_video is not None:
         with source_video.open("rb") as file:
             if file_digest(file, "sha256").hexdigest() != summary["video_sha256"]:
@@ -72,7 +73,7 @@ def check(run, perception_cache=None, source_video=None):
         for row in pq.read_table(run/"analytics/players.parquet", columns=["frame_id","X","Y"]).to_pylist():
             if not projected[row["frame_id"]] and (row["X"] is not None or row["Y"] is not None):
                 raise ValueError("Unregistered frame contains a projected player")
-    events = load("events/events.json")
+    events = load(event_export/"events.json")
     ids = {e["event_id"] for e in events}
     origin = timing[0]["timestamp_s"]
     for event in events:
@@ -86,14 +87,15 @@ def check(run, perception_cache=None, source_video=None):
         if any(event[k] not in ids for k in ("shot_event_id", "pass_event_id") if k in event):
             raise ValueError(f"Event {event['event_id']} refers to a missing event")
     scores = box_scores(events)
-    if scores != load("events/box_score.json"):
+    if scores != load(event_export/"box_score.json"):
         raise ValueError("Box score differs from the event ledger")
-    if review_queue(events, scores, origin) != load("events/review_queue.json"):
+    if review_queue(events, scores, origin) != load(event_export/"review_queue.json"):
         raise ValueError("Review queue differs from the event ledger")
-    status = load("events/summary.json") if (run/"events/summary.json").exists() else {}
+    status_path = event_export/"summary.json"
+    status = load(status_path) if status_path.exists() else {}
     if "by_event_input_mode" in status and status["by_event_input_mode"] != review_provenance(events, scores):
         raise ValueError("Event provenance totals differ from the event ledger")
-    video = run/"events/annotated_tracking.mp4"
+    video = event_export/"annotated_tracking.mp4"
     rendered_frames = maximum_error_s = None
     if video.exists():
         rendered_frames, maximum_error_s = 0, 0.
@@ -118,6 +120,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--perception-cache", type=Path)
+    parser.add_argument("--event-export", type=Path, help="verify a separate replay of the run's saved analytics")
     parser.add_argument("--video", type=Path, help="verify coverage against the original local recording")
     args = parser.parse_args()
-    print(json.dumps(check(args.run, args.perception_cache, args.video), indent=2))
+    print(json.dumps(check(args.run, args.perception_cache, args.video, event_export=args.event_export), indent=2))

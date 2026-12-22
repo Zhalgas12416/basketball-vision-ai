@@ -641,6 +641,7 @@ perception again, replay the saved geometry with the event CLI.
 
 ```powershell
 & $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review
+& $python -m evaluation.verify_video_run $result --event-export $newEvents
 ```
 
 The registration assumes that the camera mainly rotates in place. It uses
