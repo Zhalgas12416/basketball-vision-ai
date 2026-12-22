@@ -61,7 +61,7 @@ def load_perception_cache(cache, video, policy, model, end):
 
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False):
+        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -108,7 +108,7 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         raise ValueError("Perception frame count differs from the exported native timeline")
     event_start = perf_counter()
     result = export_events(analytics, events, hoop, video=video if render else None,
-                           reviewed_events=reviewed_events)
+                           reviewed_events=reviewed_events, sparse_rim_review=sparse_rim_review)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -140,8 +140,11 @@ if __name__ == "__main__":
     parser.add_argument("--dark-lower-leg-veto", action="store_true",
                         help="opt in to the local dark-trouser possession profile")
     parser.add_argument("--render", action="store_true")
+    parser.add_argument("--sparse-rim-review", action="store_true",
+                        help="queue observed rim crossings separated by a brief evidence gap")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
                          reviewed_events=args.reviewed_events, perception_cache=args.perception_cache,
-                         dark_lower_leg_veto=args.dark_lower_leg_veto), indent=2))
+                         dark_lower_leg_veto=args.dark_lower_leg_veto,
+                         sparse_rim_review=args.sparse_rim_review), indent=2))

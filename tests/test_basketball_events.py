@@ -1,6 +1,8 @@
 import unittest
 
-from events.basketball_events import possession_transitions, recognize_events, review_temporary_events
+from events.basketball_events import (
+    possession_transitions, recognize_events, review_sparse_rim_crossings, review_temporary_events,
+)
 
 
 def sample(i, ball, controller=None, state=None, **extra):
@@ -56,6 +58,21 @@ class BasketballEventsTests(unittest.TestCase):
         self.assertEqual((shot["event_type"], shot["status"], shot["outcome"]), ("SHOT_ATTEMPT", "REVIEW", "MADE"))
         self.assertEqual((shot["shooter_track_id"], shot["player_id"], shot["points"]), ("D1", None, None))
         self.assertEqual(shot["evidence"][0]["kind"], "release")
+
+    def test_sparse_rim_review_requires_observed_descent_on_both_sides(self):
+        hoop = (90, 38, 110, 42)
+        frames = [sample(0, (92, 15)), sample(1, (97, 25)), sample(2, None, state="MISSING"),
+                  sample(6, (100, 47)), sample(7, (101, 53))]
+        candidate, = review_sparse_rim_crossings(frames, hoop, [])
+        self.assertEqual((candidate["event_type"], candidate["status"], candidate["outcome"]),
+                         ("SHOT_ATTEMPT", "REVIEW", "UNKNOWN"))
+        self.assertEqual([e["frame_id"] for e in candidate["evidence"]], [100, 101, 106, 107])
+        self.assertEqual(list(review_sparse_rim_crossings(frames, hoop, [candidate])), [])
+        for invalid in ([*frames[:2], sample(2, None, state="CONTESTED"), *frames[3:]],
+                        [*frames[:3], sample(12, (100, 47)), sample(13, (101, 53))],
+                        [*frames[:-1], sample(7, (101, 46))],
+                        [sample(0, (92, 24)), *frames[1:]]):
+            self.assertEqual(list(review_sparse_rim_crossings(invalid, hoop, [])), [])
 
     def test_missing_contested_and_opponent_transfers_are_not_passes(self):
         release = sample(0, (10, 40), "A#1")

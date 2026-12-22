@@ -256,6 +256,53 @@ def review_rim_approaches(frames, hoop, attributed_events):
         reported = True
         supported.clear()
 
+def review_sparse_rim_crossings(frames, hoop, events):
+    """Flag observed descent on both sides of a brief rim-height gap."""
+    if hoop is None:
+        return
+    left, top, right, bottom = hoop
+    width = right - left
+    center, rim = (left + right) / 2, (top + bottom) / 2
+    recent = []
+    crossing = None
+    for frame in frames:
+        point = _point(frame)
+        now = frame["timestamp_s"]
+        if point is None and frame["state"] == "MISSING":
+            continue
+        if point is None or frame["state"] not in FLIGHT_STATES or abs(point[0] - center) > .9 * width:
+            recent.clear()
+            crossing = None
+            continue
+        if crossing:
+            before, above, below = crossing
+            if now - below["timestamp_s"] > .30 or point[1] < rim:
+                crossing = None
+            elif point[1] - _point(below)[1] >= .18 * width:
+                if not any(event["event_type"] == "SHOT_ATTEMPT"
+                           and event["start_frame_id"] <= frame["frame_id"]
+                           and event["end_frame_id"] >= before["frame_id"] for event in events):
+                    yield _event("SHOT_ATTEMPT", dict(before, controller=None, controller_team=None), frame,
+                                 status="REVIEW", confidence=None, outcome="UNKNOWN",
+                                 evidence=[_evidence(before, "above_rim_descent"),
+                                           _evidence(above, "last_observed_above_rim"),
+                                           _evidence(below, "first_observed_below_rim"),
+                                           _evidence(frame, "below_rim_descent")])
+                crossing = None
+        if recent:
+            above = recent[-1]
+            gap = now - above["timestamp_s"]
+            if (config.CONTROL_MAX_STEP_S < gap <= .30
+                    and rim - 1.25 * width <= _point(above)[1] < rim <= point[1] <= rim + width):
+                before = next((item for item in reversed(recent[:-1])
+                               if _point(above)[1] - _point(item)[1] >= .18 * width
+                               and above["timestamp_s"] - item["timestamp_s"] <= .20), None)
+                if before is not None:
+                    crossing = (before, above, frame)
+        recent = [row for row in recent if now - row["timestamp_s"] <= .20]
+        recent.append(frame)
+
+
 def review_rebounds(frames, events):
     """Propose the first observed recovery after a confirmed miss."""
     shots = sorted((e for e in events if e["event_type"] == "SHOT_ATTEMPT"),

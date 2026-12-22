@@ -625,7 +625,10 @@ IDs, timestamps, the actor when available, and supporting ball coordinates.
 Each event includes `evidence_playback` with start and end seconds relative
 to the exported clip, covering the event and all its supporting observations.
 One-camera shot hypotheses go to review. An observed release from a
-temporary controller includes the shooter track for review.
+temporary controller includes the shooter track for review. Opt in with
+`--sparse-rim-review` to surface brief gaps around rim height when accepted
+ball observations show a descent on both sides. The queue records an unknown
+outcome, and the candidate contributes no statistics without adjudication.
 Confirmed pass counts require a
 continuous observed same-team transfer. A transfer that meets the same
 observation requirements but includes a temporary identity goes to review

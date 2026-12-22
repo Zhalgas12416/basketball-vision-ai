@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 
 from events.basketball_events import (
     POSSESSION_TRANSITIONS, possession_transitions, recognize_events, review_assists, review_rebounds,
-    review_rim_approaches, review_temporary_events,
+    review_rim_approaches, review_sparse_rim_crossings, review_temporary_events,
 )
 
 
@@ -300,7 +300,7 @@ def write_csv(path, rows, fields):
         writer.writerows(rows)
 
 
-def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None):
+def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -321,6 +321,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                   and not any(shot["start_frame_id"] <= event["end_frame_id"]
                               and shot["end_frame_id"] >= event["start_frame_id"] for shot in shots))
     events.extend(review_rim_approaches(evidence, hoop, events))
+    if sparse_rim_review:
+        events.extend(review_sparse_rim_crossings(evidence, hoop, events))
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     events.extend(review_rebounds(evidence, events))
@@ -361,6 +363,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                    events=len(events), attributed_events=sum(e["player_id"] is not None for e in events),
                    ball_observed_frames=sum(r.get("ball_u") is not None for r in evidence),
                    confirmed_points=sum(r["points"] for r in scores["teams"]))
+    if sparse_rim_review:
+        summary["sparse_rim_review"] = True
     output.mkdir(parents=True, exist_ok=False)
     for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
@@ -384,8 +388,11 @@ if __name__ == "__main__":
     parser.add_argument("--oracle", type=Path, help="dense independent event evidence aligned to the analytics timeline")
     parser.add_argument("--video", type=Path)
     parser.add_argument("--reviewed-events", type=Path, help="local native-frame reviews of candidates and missed shots")
+    parser.add_argument("--sparse-rim-review", action="store_true",
+                        help="queue observed rim crossings separated by a brief evidence gap")
     args = parser.parse_args()
     if args.hoop and (not all(map(isfinite, args.hoop)) or not (0 <= args.hoop[0] < args.hoop[2] and
                                                                0 <= args.hoop[1] < args.hoop[3])):
         parser.error("hoop requires ordered finite native pixel edges")
-    print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events), indent=2))
+    print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
+                         sparse_rim_review=args.sparse_rim_review), indent=2))
