@@ -325,6 +325,20 @@ def review_queue(events, scores, video_start_s):
     return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
 
 
+def review_provenance(events, scores):
+    """Separate status and credited team statistics by event provenance."""
+    modes = {event["event_id"]: event["input_mode"] for event in events}
+    by_mode = {}
+    for event in events:
+        mode = event["input_mode"]
+        by_mode.setdefault(mode, dict(event_status=Counter(), team_stat_credit=Counter()))
+        by_mode[mode]["event_status"][event["status"]] += 1
+    for row in scores["contributions"]:
+        if row["player_id"] is None:
+            by_mode[modes[row["event_id"]]]["team_stat_credit"][row["stat"]] += row["value"]
+    return by_mode
+
+
 def write_csv(path, rows, fields):
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
@@ -399,6 +413,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                    events=len(events), attributed_events=sum(e["player_id"] is not None for e in events),
                    ball_observed_frames=sum(r.get("ball_u") is not None for r in evidence),
                    confirmed_points=sum(r["points"] for r in scores["teams"]))
+    if summary["reviewed_events"]:
+        summary["input_mode"] += "_with_review"
+        summary["by_event_input_mode"] = review_provenance(events, scores)
     if sparse_rim_review:
         summary["sparse_rim_review"] = True
     output.mkdir(parents=True, exist_ok=False)

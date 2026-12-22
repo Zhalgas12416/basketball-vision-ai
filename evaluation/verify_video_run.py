@@ -9,7 +9,7 @@ from pathlib import Path
 import av
 import pyarrow.parquet as pq
 
-from basketball_run import box_scores, evidence_playback, review_queue
+from basketball_run import box_scores, evidence_playback, review_provenance, review_queue
 
 
 def source_frames(video, start, end):
@@ -70,6 +70,9 @@ def check(run, perception_cache=None, source_video=None):
         raise ValueError("Box score differs from the event ledger")
     if review_queue(events, scores, origin) != load("events/review_queue.json"):
         raise ValueError("Review queue differs from the event ledger")
+    status = load("events/summary.json") if (run/"events/summary.json").exists() else {}
+    if "by_event_input_mode" in status and status["by_event_input_mode"] != review_provenance(events, scores):
+        raise ValueError("Event provenance totals differ from the event ledger")
     video = run/"events/annotated_tracking.mp4"
     rendered_frames = maximum_error_s = None
     if video.exists():

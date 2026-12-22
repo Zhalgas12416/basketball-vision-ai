@@ -605,7 +605,9 @@ For an event or review replay, add `--perception-cache $existingRun/perception`
 and use a fresh output directory. Keep the same video, policy, court
 landmarks, and end time. Omit ball detection options when reusing a cache.
 
-Review and confirmed statistics stay separate. The command does not infer
+Review and confirmed statistics stay separate. Runs with manual adjudication
+report event status and credited team counts by event input mode in the
+event summary, and the video identifies reviewed events. The command does not infer
 court geometry or a shot point value from an uncalibrated video.
 
 ## Experimental basketball events and box score

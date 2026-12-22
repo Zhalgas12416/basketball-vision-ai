@@ -6,7 +6,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, missed_pass_reviews, possession_rows, run
+from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, missed_pass_reviews, possession_rows, review_provenance, run
 
 
 class BasketballRunTests(unittest.TestCase):
@@ -112,6 +112,18 @@ class BasketballRunTests(unittest.TestCase):
             self.assertFalse(any(row["stat"] == "shot_attempts" for row in scores["contributions"]))
 
 
+
+    def test_review_provenance_credits_team_statistics_once(self):
+        events = [
+            dict(event_id="auto", input_mode="automatic", status="REVIEW",
+                 event_type="SHOT_ATTEMPT", player_id=None, team="A"),
+            dict(event_id="reviewed", input_mode="reviewed", status="CONFIRMED",
+                 event_type="PASS", player_id="A#7", recipient_id="A#8", team="A"),
+        ]
+        modes = review_provenance(events, box_scores(events))
+        self.assertEqual(modes["automatic"], dict(event_status={"REVIEW": 1}, team_stat_credit={}))
+        self.assertEqual(modes["reviewed"], dict(event_status={"CONFIRMED": 1},
+                                                team_stat_credit={"passes": 1, "passes_received": 1}))
 
     def test_reviewed_pass_can_credit_only_verified_actor(self):
         timeline = [dict(frame_id=i, timestamp_s=i/10) for i in range(10)]
