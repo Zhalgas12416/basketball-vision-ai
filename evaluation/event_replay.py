@@ -39,9 +39,13 @@ def summarize(predicted, references):
     recall = count / len(references) if references else None
     fields = {}
     for field in ("player_id", "recipient_id", "team", "outcome", "points"):
+        reference_labeled = sum(r.get(field) is not None for r in references)
         known = [(p, r) for p, r in pairs if r.get(field) is not None]
-        fields[field] = dict(labeled=len(known), reported=sum(p.get(field) not in (None, "UNKNOWN") for p, _ in known),
-                             correct=sum(p.get(field) == r[field] for p, r in known))
+        reported = sum(p.get(field) not in (None, "UNKNOWN") for p, _ in known)
+        correct = sum(p.get(field) == r[field] for p, r in known if p.get(field) not in (None, "UNKNOWN"))
+        fields[field] = dict(reference_labeled=reference_labeled, labeled=len(known), reported=reported,
+                             correct=correct, coverage=reported / reference_labeled if reference_labeled else None,
+                             accuracy=correct / reported if reported else None)
     return dict(predicted=len(predicted), reference=len(references), matched=count,
                 precision=precision, recall=recall,
                 f1=2 * count / (len(predicted) + len(references)) if predicted or references else None,

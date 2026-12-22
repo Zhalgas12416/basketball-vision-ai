@@ -680,6 +680,8 @@ then measures recognition of made shots, including false made-shot
 predictions. Omit the outcome filter only when the reference covers all shot
 attempts. If you include reference box-score totals in an outcome-filtered
 comparison, supply only totals for the selected outcome.
+Each attribution field reports coverage across all reference events with
+that label and accuracy among matched events that supplied a value.
 
 Confirmed pass counts require a
 continuous observed same-team transfer. A transfer that meets the same

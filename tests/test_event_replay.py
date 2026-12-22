@@ -33,6 +33,18 @@ class EventReplayTests(unittest.TestCase):
         self.assertEqual(report["including_review"]["recall"], 1)
         self.assertEqual(report["including_review"]["precision"], .5)
 
+    def test_player_coverage_counts_missed_events_and_matched_abstentions(self):
+        shot = dict(event_type="SHOT_ATTEMPT", status="CONFIRMED")
+        labels = [dict(shot, event_id=f"R{i}", start_frame_id=i*10, end_frame_id=i*10+2,
+                       player_id=f"B#{i}") for i in range(4)]
+        reference = dict(source="fixture", event_types=["SHOT_ATTEMPT"], first_frame_id=0,
+                         last_frame_id=40, events=labels)
+        events = [dict(label, event_id=f"E{i}", player_id=player)
+                  for i, (label, player) in enumerate(zip(labels, ("B#0", "A#1", None)))]
+        fields = evaluate(events, reference)["per_type"]["SHOT_ATTEMPT"]["confirmed"]["fields"]
+        self.assertEqual(fields["player_id"], dict(reference_labeled=4, labeled=3, reported=2,
+                                                   correct=1, coverage=.5, accuracy=.5))
+
     def test_reference_totals_preserve_unavailable_stats_and_exclude_review_and_boundary(self):
         event = dict(event_type="SHOT_ATTEMPT", start_frame_id=4, end_frame_id=8, team="B",
                      player_id="B#5", outcome="MADE", points=3)
