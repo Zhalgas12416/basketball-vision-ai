@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 
 from adapters.active_player import cues, decide
 from adapters.association import associate_players
+from adapters.ball_detector import merge_ball
 from adapters.player_cues import MotionSupport
 from adapters.track_cache import write_tracks
 from adapters.video import iter_frames
@@ -168,7 +169,8 @@ def preview(rows, timing, frames, output):
 
 
 def run(video, policy, out, start, end, calibration, jerseys=False, render=False, bridge_gaps=False,
-        *, jersey_read_spacing=None, guarded_readers=False, jersey_reentry=False, light_read_spacing=None):
+        *, jersey_read_spacing=None, guarded_readers=False, jersey_reentry=False, light_read_spacing=None,
+        clip_id=None, capture_ball=False, ball_fallback=None):
     if bridge_gaps and not jerseys:
         raise ValueError("Gap bridging requires jersey evidence")
     if jersey_reentry and not jerseys:
@@ -187,7 +189,7 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
             raise ValueError("Jersey read spacing must be a positive, finite number of seconds")
     else:
         jersey_read_spacing = DEFAULT_JERSEY_READ_SPACING
-    if not 0 < calibration < end-start:
+    if not 0 < calibration or (end is not None and calibration >= end-start):
         raise ValueError("Calibration must be shorter than the selected interval")
     cv2.setNumThreads(4)
     settings = json.loads(policy.read_text(encoding="utf-8-sig"))
@@ -197,11 +199,22 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
         return iter_frames(video, start, end)
     out.mkdir(parents=True, exist_ok=False)
     begin = perf_counter()
-    stream = associate_players(detect_frames(source(), video.stem, ball_threshold=1.),
+    clip = clip_id or video.stem
+    threshold = config.BALL_MIN_CONFIDENCE if capture_ball and ball_fallback is None else 1.
+    stream = associate_players(detect_frames(source(), clip, ball_threshold=threshold),
                                appearance=True, person_score=config.PERSON_MIN_SCORE,
                                kit_min_score=config.PERSON_MIN_SCORE)
-    rows, role, texture, tracks, timing = evidence(stream, settings, calibration)
+
+    def with_ball():
+        for frame, observations in stream:
+            fallback = (lambda clip, _frame, _time: ball_fallback(clip, frame)) if ball_fallback else None
+            yield frame, merge_ball(clip, frame.frame_id, frame.timestamp_s, observations, fallback,
+                                    min_confidence=config.BALL_MIN_CONFIDENCE)
+
+    rows, role, texture, tracks, timing = evidence(with_ball() if capture_ball else stream, settings, calibration)
     measured = perf_counter()
+    if end is None and timing[-1]["timestamp_s"] - timing[0]["timestamp_s"] < calibration:
+        raise ValueError("Video ends before the team calibration period")
     output = apply_prepared_policy(rows, settings["policy"], settings["role_model"], role,
                                    assignment_role_gate=settings["assignment_role_gate"],
                                    detector_referee_guard=settings["detector_referee_guard"], texture=texture)
@@ -230,6 +243,8 @@ def run(video, policy, out, start, end, calibration, jerseys=False, render=False
                    identity=identity)
     if jerseys and jersey_read_spacing != DEFAULT_JERSEY_READ_SPACING:
         metrics["jersey_read_spacing_seconds"] = jersey_read_spacing
+    if capture_ball:
+        metrics["ball_sources"] = Counter(r.source for r in tracks if r.label == "basketball")
     if guarded_readers:
         metrics["guarded_jersey_readers"] = True
     if light_read_spacing is not None:

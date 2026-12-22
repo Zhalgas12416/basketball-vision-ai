@@ -584,6 +584,26 @@ and detector tracks stay intact. The merged cache can feed the existing
 experimental court and possession timeline. The audited result covers one
 recording.
 
+## One-command fixed-camera box score
+
+Use a local video, its native court landmark reference and the frozen
+team/role policy. Give a native rim box for shot proposals. Omit the end time
+to process through the end of the recording.
+
+```powershell
+& $python video_box_score.py $video $landmarks $policy $result --end $end --hoop $left $top $right $bottom --render
+```
+
+The command creates perception, analytics and event folders without
+ball-control or event ground-truth labels. The supplied landmark image
+dimensions, source frame number and timestamp must agree with the video.
+Full-frame CPU YOLOX supplies the ball by default. When the camera and a
+known ball search region are fixed, `--ball-roi` selects the cached CPU
+color/specialist cascade. Models must already be installed locally.
+
+Review and confirmed statistics stay separate. The command does not infer
+court geometry or a shot point value from an uncalibrated video.
+
 ## Experimental basketball events and box score
 
 Export an event log and preliminary player and team totals from a saved
