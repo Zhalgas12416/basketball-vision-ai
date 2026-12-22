@@ -1,6 +1,7 @@
 """Run fixed-camera basketball analytics from a local video and court geometry."""
 
 import argparse
+from hashlib import file_digest
 import json
 from math import isfinite
 from pathlib import Path
@@ -36,8 +37,22 @@ def export_timeline(perception, model, destination):
     return metrics
 
 
+def load_perception_cache(cache, video, policy, model, end):
+    saved = json.loads((cache/"summary.json").read_text(encoding="utf-8"))
+    for source, field in ((video, "video_sha256"), (policy, "policy_sha256")):
+        with source.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != saved[field]:
+                raise ValueError(f"Perception cache does not match {field}")
+    if (saved["start"] != model["reference"]["timestamp_s"] or saved["end"] != end
+            or json.loads((cache/"calibration.json").read_text(encoding="utf-8")) != model):
+        raise ValueError("Perception cache differs from the requested native interval or court calibration")
+    if sum(saved.get("ball_sources", {}).values()) != saved["frames"]:
+        raise ValueError("Perception cache requires one recorded ball decision per frame")
+    return saved
+
+
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None):
+        reviewed_events=None, perception_cache=None):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -51,6 +66,12 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
     if (frame.frame_id != ref["frame_id"] or frame.image.size != (width, height)
             or abs(frame.timestamp_s - ref["timestamp_s"]) > 1e-6):
         raise ValueError("Video does not match the supplied court reference frame")
+    if perception_cache is not None:
+        if ball_roi is not None or ball_diameter != 32.:
+            raise ValueError("Ball detection options cannot modify a saved perception cache")
+        if out.resolve().is_relative_to(perception_cache.resolve()):
+            raise ValueError("Replay output must be outside the perception cache")
+        capture = load_perception_cache(perception_cache, video, policy, model, end)
     fallback = None
     counts = {}
     if ball_roi is not None:
@@ -62,19 +83,25 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
 
     out.mkdir(parents=True, exist_ok=False)
     perception, analytics, events = out/"perception", out/"analytics", out/"events"
-    capture = perceive(video, policy, perception, ref["timestamp_s"], end, .8,
-                       jerseys=True, bridge_gaps=True, jersey_read_spacing=.06, guarded_readers=True,
-                       light_read_spacing=.03, jersey_reentry=True, clip_id=ref["clip_id"],
-                       capture_ball=True, ball_fallback=fallback)
-    (perception/"calibration.json").write_text(json.dumps(model, indent=2), encoding="utf-8")
+    if perception_cache is None:
+        capture = perceive(video, policy, perception, ref["timestamp_s"], end, .8,
+                           jerseys=True, bridge_gaps=True, jersey_read_spacing=.06, guarded_readers=True,
+                           light_read_spacing=.03, jersey_reentry=True, clip_id=ref["clip_id"],
+                           capture_ball=True, ball_fallback=fallback)
+        (perception/"calibration.json").write_text(json.dumps(model, indent=2), encoding="utf-8")
+    else:
+        perception = perception_cache
     projection = export_timeline(perception, model, analytics)
+    if projection["frames"] != capture["frames"]:
+        raise ValueError("Perception frame count differs from the exported native timeline")
     result = export_events(analytics, events, hoop, video=video if render else None,
                            reviewed_events=reviewed_events)
     summary = dict(video_sha256=capture["video_sha256"], policy_sha256=capture["policy_sha256"],
                    frames=projection["frames"], ball_sources=capture["ball_sources"],
                    raw_ball_frames=projection["raw_ball_frames"],
                    accepted_ball_frames=projection["accepted_ball_frames"],
-                   specialist=counts, events=result, elapsed_s=perf_counter()-start)
+                   specialist=counts if perception_cache is None else None,
+                   perception_reused=perception_cache is not None, events=result, elapsed_s=perf_counter()-start)
     (out/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
@@ -88,8 +115,9 @@ if __name__ == "__main__":
     parser.add_argument("--ball-roi", type=int, nargs=4, help="enable local color and specialist CPU fallback")
     parser.add_argument("--ball-diameter", type=float, default=32.)
     parser.add_argument("--reviewed-events", type=Path)
+    parser.add_argument("--perception-cache", type=Path, help="reuse the perception directory from a completed run")
     parser.add_argument("--render", action="store_true")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
-                         reviewed_events=args.reviewed_events), indent=2))
+                         reviewed_events=args.reviewed_events, perception_cache=args.perception_cache), indent=2))

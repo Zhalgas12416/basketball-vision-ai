@@ -601,6 +601,10 @@ Full-frame CPU YOLOX supplies the ball by default. When the camera and a
 known ball search region are fixed, `--ball-roi` selects the cached CPU
 color/specialist cascade. Models must already be installed locally.
 
+For an event or review replay, add `--perception-cache $existingRun/perception`
+and use a fresh output directory. Keep the same video, policy, court
+landmarks, and end time. Omit ball detection options when reusing a cache.
+
 Review and confirmed statistics stay separate. The command does not infer
 court geometry or a shot point value from an uncalibrated video.
 
