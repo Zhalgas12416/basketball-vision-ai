@@ -113,6 +113,23 @@ class BasketballRunTests(unittest.TestCase):
 
 
 
+    def test_review_can_add_a_missed_automatic_shot_once(self):
+        rows = [dict(frame_id=i, timestamp_s=i/10) for i in range(10)]
+        review = dict(candidate_start_frame_id=None, start_frame_id=2, end_frame_id=7, team="B",
+                      player_id="B#13", outcome="MADE", point_value=1, source="review fixture",
+                      evidence_frames=[2, 4, 7])
+        events = []
+        with self.assertRaisesRegex(ValueError, "internal evidence"):
+            apply_shot_reviews(events, rows, [dict(review, evidence_frames=[2, 7])])
+        apply_shot_reviews(events, rows, [review])
+        self.assertEqual(events[0]["evidence"][1]["frame_id"], 4)
+        events[0]["event_id"] = "E0001"
+        score = box_scores(events)
+        self.assertEqual(score["players"][0]["free_throws_made"], 1)
+        self.assertEqual(score["teams"][0]["points"], 1)
+        with self.assertRaisesRegex(ValueError, "overlapping shot"):
+            apply_shot_reviews(events, rows, [review])
+
     def test_review_confirms_team_attempt_without_fabricating_player(self):
         rows = [dict(frame_id=i, timestamp_s=i*.04) for i in range(10)]
         event = dict(event_id="E0001", event_type="SHOT_ATTEMPT", status="REVIEW", outcome="UNKNOWN",

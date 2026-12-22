@@ -170,7 +170,7 @@ def box_scores(events):
 
 
 def apply_shot_reviews(events, rows, reviews):
-    """Resolve explicit local visual reviews against native frames and a review candidate."""
+    """Confirm local visual reviews with native evidence, with or without a candidate."""
     frames = {row["frame_id"]: row["timestamp_s"] for row in rows}
     used = set()
     for review in reviews:
@@ -182,15 +182,25 @@ def apply_shot_reviews(events, rows, reviews):
         points = review.get("point_value")
         shot_value = review.get("shot_value", points)
         source = review["source"]
-        matches = [e for e in events if e["event_type"] == "SHOT_ATTEMPT" and e["status"] == "REVIEW"
-                   and e["start_frame_id"] == candidate]
-        if len(matches) != 1 or candidate in used:
-            raise ValueError("Review must identify exactly one unresolved shot candidate")
-        event = matches[0]
-        if (not {start, end, *evidence} <= frames.keys() or
-                not start <= event["start_frame_id"] <= event["end_frame_id"] <= end or
-                not {start, end} <= set(evidence) or any(not start <= f <= end for f in evidence)):
-            raise ValueError("Review evidence must bracket the candidate on native frames")
+        if (type(start) is not int or type(end) is not int or start >= end
+                or any(type(frame) is not int for frame in evidence)
+                or not {start, end, *evidence} <= frames.keys() or not {start, end} <= set(evidence)
+                or any(not start <= frame <= end for frame in evidence)):
+            raise ValueError("Review evidence must bracket the shot on native frames")
+        if candidate is None:
+            if len(set(evidence)) < 3 or any(e["event_type"] == "SHOT_ATTEMPT" and e["status"] != "REJECTED"
+                                             and e["start_frame_id"] <= end and e["end_frame_id"] >= start
+                                             for e in events):
+                raise ValueError("New reviewed shots require internal evidence and no overlapping shot")
+            event = dict(event_type="SHOT_ATTEMPT", recipient_id=None, evidence=[])
+        else:
+            matches = [e for e in events if e["event_type"] == "SHOT_ATTEMPT" and e["status"] == "REVIEW"
+                       and e["start_frame_id"] == candidate]
+            if len(matches) != 1 or candidate in used:
+                raise ValueError("Review must identify exactly one unresolved shot candidate")
+            event = matches[0]
+            if not start <= event["start_frame_id"] <= event["end_frame_id"] <= end:
+                raise ValueError("Review evidence must bracket the candidate on native frames")
         if (team not in ("A", "B") or outcome not in ("MADE", "MISSED") or
                 not isinstance(source, str) or not source.strip() or
                 (player is not None and not (isinstance(player, str)
@@ -211,7 +221,10 @@ def apply_shot_reviews(events, rows, reviews):
             event["blocker_id"] = blocker
             event["evidence"].append(dict(kind="reviewed_block_contact", frame_id=contact,
                                           timestamp_s=frames[contact]))
-        used.add(candidate)
+        if candidate is None:
+            events.append(event)
+        else:
+            used.add(candidate)
         event.update(start_frame_id=start, end_frame_id=end, timestamp_s=frames[start],
                      end_timestamp_s=frames[end], player_id=player, team=team, status="CONFIRMED",
                      outcome=outcome, points=points, shot_value=shot_value, confidence=None, review_source=source,
@@ -370,7 +383,7 @@ if __name__ == "__main__":
     parser.add_argument("--hoop", type=float, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
     parser.add_argument("--oracle", type=Path, help="dense independent event evidence aligned to the analytics timeline")
     parser.add_argument("--video", type=Path)
-    parser.add_argument("--reviewed-events", type=Path, help="local visual adjudication of existing shot candidates")
+    parser.add_argument("--reviewed-events", type=Path, help="local native-frame reviews of candidates and missed shots")
     args = parser.parse_args()
     if args.hoop and (not all(map(isfinite, args.hoop)) or not (0 <= args.hoop[0] < args.hoop[2] and
                                                                0 <= args.hoop[1] < args.hoop[3])):

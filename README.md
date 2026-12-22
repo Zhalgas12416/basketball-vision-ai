@@ -656,6 +656,9 @@ and list confirmed events excluded because they cross the reference boundary.
 
 After local visual review, supply `--reviewed-events $shotReviews`. Each JSON
 entry identifies the existing review candidate by candidate_start_frame_id,
+or sets that field to null for a visually verified shot missed by detection.
+A new shot requires the start frame, an interior evidence frame, and the end
+frame, and cannot overlap an existing shot. Each entry
 provides the enclosing start_frame_id and end_frame_id, and records team,
 outcome, source, and evidence_frames including both endpoints. An optional
 player_id can attribute the attempt when the jersey is verified. An optional
