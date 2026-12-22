@@ -554,7 +554,17 @@ For footage where officials wear dark full-length trousers, test the
 optional `--dark-lower-leg-veto --video $video` profile. It screens possession
 using recent lower-leg pixels, preserves the projected player rows and
 marks exclusions in `possession_role_veto`. This profile has been checked on
-one continuous recording.
+one continuous recording. In the external still-image screen the lower-leg
+criterion also fired on 426 of 6,612 previously accepted E-BARD player
+boxes and 28 of 633 accepted COCO player boxes. These counts measure the
+visual cue on individual frames. The temporal profile stays opt-in.
+
+For annotation-assisted possession, pass `--roles $officials --role-reference
+$referenceCache` with `--experimental-players`. The reference cache must hold
+the native boxes and IDs used by the role intervals. The join transfers a
+referee only on a unique, high-overlap native box at the matching frame
+and timestamp. It preserves projected players and records applied exclusions
+in `reference_role_veto`.
 
 ## Optional player recovery and identity audit
 

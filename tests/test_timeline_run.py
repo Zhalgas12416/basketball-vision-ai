@@ -11,7 +11,7 @@ from PIL import Image
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
 from identification.lower_leg_role import lower_leg_vetoes
-from timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, write_csv
+from timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, reference_role_vetoes, write_csv
 
 
 def frame(i, visible=True):
@@ -112,3 +112,20 @@ class TimelineTests(unittest.TestCase):
         with patch("identification.lower_leg_role.iter_frames", return_value=iter(frames)):
             vetoes = lower_leg_vetoes(metadata, rows, Path("video"))
         self.assertEqual(vetoes, {(i, "D1") for i in range(20, 29)})
+
+    def test_role_reference_matches_native_boxes_and_withholds_ambiguous_claims(self):
+        seq = [frame(0), frame(1)]
+        frames = {i: dict(timestamp_s=i/60) for i in range(2)}
+        one = dict(temp_track_id="D7", box=(10, 10, 50, 110))
+        duplicate = dict(one, temp_track_id="D8")
+        far = dict(temp_track_id="A#8", box=(75, 10, 110, 110))
+        rows = {0: [one, far], 1: [one, duplicate]}
+        with TemporaryDirectory() as folder, patch("timeline_run.frame_groups", return_value=seq):
+            cache = Path(folder)
+            roles = cache/"roles.csv"
+            roles.write_text("clip_id,temp_track_id,first,last,role\nclip,A#8,0,1,referee\n")
+            vetoes = reference_role_vetoes(roles, cache, {"clip_id": "clip"}, frames, rows)
+            self.assertEqual(vetoes, {(0, "D7")})
+            frames[0]["timestamp_s"] = .1
+            with self.assertRaisesRegex(ValueError, "timestamp"):
+                reference_role_vetoes(roles, cache, {"clip_id": "clip"}, frames, rows)

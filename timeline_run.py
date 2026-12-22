@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from adapters.base_tracker import Observation
+from adapters.player_recovery import iou
 from analysis_run import aligned_frames, frame_groups
 from configs import trajectory as cfg
 from events.possession import possessions
@@ -63,6 +64,17 @@ def calibration(run, landmarks=None):
     return model
 
 
+def referee_intervals(path, ref):
+    officials = defaultdict(list)
+    if path:
+        for row in records(path):
+            first, last = int(row["first"]), int(row["last"])
+            if row["clip_id"] != ref["clip_id"] or row["role"] != "referee" or first > last:
+                raise ValueError("Invalid role interval")
+            officials[row["temp_track_id"]].append((first, last))
+    return officials
+
+
 def join(run, ball_run, model, roles=None):
     ref = model["reference"]
     identities, used = {}, set()
@@ -73,13 +85,7 @@ def join(run, ball_run, model, roles=None):
             raise ValueError("Non-unique or empty identity")
         identities[k] = item
         used.add(old)
-    officials = defaultdict(list)
-    if roles:
-        for r in records(roles):
-            first, last = int(r["first"]), int(r["last"])
-            if r["clip_id"] != ref["clip_id"] or r["role"] != "referee" or first > last:
-                raise ValueError("Invalid role interval")
-            officials[r["temp_track_id"]].append((first, last))
+    officials = referee_intervals(roles, ref)
     sequence, players, teams = [], [], {}
     for people, ball in aligned_frames(run, ball_run, ref):
         fid = ball.frame_id
@@ -108,8 +114,6 @@ def join(run, ball_run, model, roles=None):
         raise ValueError("Unmatched player identity rows")
     return sequence, players, teams
 
-
-
 def project_player(person, ball, model, track, segment, team, teams):
     pid = person.temp_track_id
     match = re.fullmatch(r"([AB])#([0-9]{1,2})(?:-[0-9]+)?", pid)
@@ -132,7 +136,32 @@ def project_player(person, ball, model, track, segment, team, teams):
                 inside_region=bool(left <= x <= right and bottom <= y <= top))
 
 
-def join_experimental(run, ball_run, model, *, role_video=None):
+def reference_role_vetoes(roles, reference_run, ref, frames, by_frame):
+    """Transfer known referees by unique native-box overlap on the same frame."""
+    intervals = referee_intervals(roles, ref)
+    vetoes = set()
+    for people, anchor in frame_groups(reference_run, ref):
+        fid = anchor.frame_id
+        if fid not in frames:
+            continue
+        if abs(frames[fid]["timestamp_s"] - anchor.timestamp_s) > 1e-6:
+            raise ValueError(f"Role reference timestamp differs at frame {fid}")
+        claims = Counter()
+        for person in people:
+            if not any(a <= fid <= b for a, b in intervals.get(person.temp_track_id, ())):
+                continue
+            overlaps = sorted((iou(person.bbox_xyxy, row["box"]), row["temp_track_id"])
+                              for row in by_frame[fid])
+            if not overlaps or overlaps[-1][0] < .90:
+                continue
+            if len(overlaps) > 1 and overlaps[-1][0] - overlaps[-2][0] < .20:
+                continue
+            claims[overlaps[-1][1]] += 1
+        vetoes.update((fid, track) for track, count in claims.items() if count == 1)
+    return vetoes
+
+
+def join_experimental(run, ball_run, model, *, role_video=None, roles=None, role_reference=None):
     """Join the complete ball interval to a covering experimental player run."""
     metadata = pq.read_table(run/"frames.parquet").to_pylist()
     frames = {f["frame_id"]: f for f in metadata}
@@ -147,6 +176,7 @@ def join_experimental(run, ball_run, model, *, role_video=None):
     vetoes = lower_leg_vetoes(frames, by_frame, role_video) if role_video else set()
     sequence, players, teams = [], [], {}
     ref = model["reference"]
+    reference_vetoes = reference_role_vetoes(roles, role_reference, ref, frames, by_frame) if role_reference else set()
     for _, ball in frame_groups(ball_run, ref):
         fid = ball.frame_id
         frame = frames.get(fid)
@@ -181,10 +211,11 @@ def join_experimental(run, ball_run, model, *, role_video=None):
                                  temp_track_id=pid)
             player = project_player(person, ball, model, track, None, team if team in ("A", "B") else None, teams)
             if role_video:
-                vetoed = (fid, track) in vetoes
-                player["possession_role_veto"] = vetoed
-                if vetoed:
-                    person = replace(person, label="referee")
+                player["possession_role_veto"] = (fid, track) in vetoes
+            if role_reference:
+                player["reference_role_veto"] = (fid, track) in reference_vetoes
+            if (fid, track) in vetoes or (fid, track) in reference_vetoes:
+                person = replace(person, label="referee")
             players.append(player)
             people.append(person)
         sequence.append((people, ball))
@@ -364,8 +395,11 @@ def process(args):
     role_veto = getattr(args, "dark_lower_leg_veto", False)
     if role_veto and (not experimental or not args.video):
         raise ValueError("Dark lower-leg veto requires --experimental-players and --video")
-    if experimental and args.roles:
-        raise ValueError("Experimental player runs carry their own role decisions")
+    role_reference = getattr(args, "role_reference", None)
+    if role_reference and (not experimental or not args.roles):
+        raise ValueError("Role reference requires --experimental-players and --roles")
+    if experimental and args.roles and not role_reference:
+        raise ValueError("Experimental role annotations require their original --role-reference cache")
     model = calibration(args.ball if experimental else players_path, args.landmarks)
     ref = model["reference"]
     if experimental:
@@ -375,7 +409,8 @@ def process(args):
                 if file_digest(video, "sha256").hexdigest() != saved["video_sha256"]:
                     raise ValueError("Render video differs from the experimental source")
         sequence, players, teams = join_experimental(experimental, args.ball, model,
-                                                     role_video=args.video if role_veto else None)
+                                                     role_video=args.video if role_veto else None,
+                                                     roles=args.roles, role_reference=role_reference)
     else:
         sequence, players, teams = join(players_path, args.ball, model, args.roles)
     t, z = arrays(sequence)
@@ -447,6 +482,9 @@ def process(args):
     if experimental:
         report["player_cache"] = "experimental_offline"
         report["experimental_frames_outside_interval"] = pq.read_metadata(experimental/"frames.parquet").num_rows - len(t)
+    if role_reference:
+        report["role_reference"] = role_reference.name
+        report["reference_role_veto_rows"] = sum(p["reference_role_veto"] for p in players)
     if role_veto:
         report["dark_lower_leg_veto_rows"] = sum(p["possession_role_veto"] for p in players)
     if args.video:
@@ -467,6 +505,8 @@ if __name__ == "__main__":
                                help="experimental_pipeline.py result directory with role and optional jersey IDs")
     for arg in ("ball", "out", "labels", "landmarks", "roles", "video"):
         parser.add_argument("--"+arg, type=Path, required=arg in ("ball", "out", "labels"))
+    parser.add_argument("--role-reference", type=Path,
+                        help="cache holding the original boxes and track IDs used by --roles")
     parser.add_argument("--dark-lower-leg-veto", action="store_true",
                         help="screen sustained dark lower legs for experimental possession only")
     parser.add_argument("--compare", nargs="*", type=Path, default=[])
