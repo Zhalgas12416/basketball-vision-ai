@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+from basketball_run import BOX_FIELDS, CONTEXT_FIELDS, SHOT_FIELDS, box_scores
+
 
 def align(predicted, references):
     """Maximum ordered one-to-one overlap, preferring smaller endpoint error."""
@@ -47,6 +49,36 @@ def summarize(predicted, references):
                 matched_events=[dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs])
 
 
+def compare_box_score(events, reference):
+    """Compare credited totals for explicitly labeled entities and statistics."""
+    scores = box_scores(events)
+    report = {}
+    allowed_stats = set(BOX_FIELDS + CONTEXT_FIELDS + SHOT_FIELDS)
+    for group, identity in (("teams", ("team",)), ("players", ("team", "player_id"))):
+        credited = {tuple(row[key] for key in identity): row for row in scores[group]}
+        seen = set()
+        comparisons = []
+        for row in reference.get(group, []):
+            key = tuple(row[k] for k in identity)
+            if not all(key) or key in seen:
+                raise ValueError("Expected unique, nonempty reference box-score identities")
+            seen.add(key)
+            totals = {stat: value for stat, value in row.items() if stat not in identity}
+            if not totals or any(stat not in allowed_stats or type(value) is not int or value < 0
+                                 for stat, value in totals.items()):
+                raise ValueError("Reference totals require supported fields and nonnegative integers")
+            exported = credited.get(key, {})
+            for stat, value in totals.items():
+                observed = exported.get(stat, 0 if stat in BOX_FIELDS else None)
+                error = observed - value if observed is not None else None
+                comparisons.append(dict(**dict(zip(identity, key)), stat=stat, reference=value, credited=observed,
+                                        signed_error=error, absolute_error=abs(error) if error is not None else None))
+        report[group] = comparisons
+    if not any(report.values()):
+        raise ValueError("Reference box score requires at least one labeled total")
+    return report
+
+
 def evaluate(events, reference):
     first, last = reference["first_frame_id"], reference["last_frame_id"]
     if type(first) is not int or type(last) is not int or not 0 <= first <= last:
@@ -77,8 +109,16 @@ def evaluate(events, reference):
             "confirmed": summarize([p for p in scoped if p["status"] == "CONFIRMED"], truth),
             "including_review": summarize([p for p in scoped if p["status"] in ("CONFIRMED", "REVIEW")], truth),
         }
-    return dict(source=reference["source"], first_frame_id=first, last_frame_id=last,
-                matching="ordered_one_to_one_native_interval_overlap", per_type=report)
+    result = dict(source=reference["source"], first_frame_id=first, last_frame_id=last,
+                  matching="ordered_one_to_one_native_interval_overlap", per_type=report)
+    if "box_score" in reference:
+        confirmed = [e for e in events if e["status"] == "CONFIRMED" and e["event_type"] in kinds]
+        inside = [e for e in confirmed if first <= e["start_frame_id"] <= e["end_frame_id"] <= last]
+        boundary = [e["event_id"] for e in confirmed if e["start_frame_id"] <= last and e["end_frame_id"] >= first
+                    and (e["start_frame_id"] < first or e["end_frame_id"] > last)]
+        result["box_score"] = dict(excluded_boundary_event_ids=boundary,
+                                   **compare_box_score(inside, reference["box_score"]))
+    return result
 
 
 if __name__ == "__main__":

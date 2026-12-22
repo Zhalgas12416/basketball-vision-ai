@@ -13,3 +13,20 @@ class EventReplayTests(unittest.TestCase):
         self.assertEqual(report["confirmed"]["recall"], 0)
         self.assertEqual(report["including_review"]["recall"], 1)
         self.assertEqual(report["including_review"]["precision"], .5)
+
+    def test_reference_totals_preserve_unavailable_stats_and_exclude_review_and_boundary(self):
+        event = dict(event_type="SHOT_ATTEMPT", start_frame_id=4, end_frame_id=8, team="B",
+                     player_id="B#5", outcome="MADE", points=3)
+        reference = dict(source="fixture", event_types=["SHOT_ATTEMPT"], first_frame_id=0, last_frame_id=10,
+                         events=[dict(event, event_id="R1")],
+                         box_score=dict(teams=[dict(team="B", points=3, free_throws_attempted=0)],
+                                        players=[dict(team="B", player_id="B#5", points=3)]))
+        events = [dict(event, event_id="E1", status="REVIEW"),
+                  dict(event, event_id="E2", status="CONFIRMED", end_frame_id=12)]
+        result = evaluate(events, reference)["box_score"]
+        self.assertEqual(result["excluded_boundary_event_ids"], ["E2"])
+        self.assertEqual([r["credited"] for r in result["teams"]], [0, None])
+        self.assertEqual(result["players"][0]["signed_error"], -3)
+        result = evaluate([dict(events[0], status="CONFIRMED")], reference)["box_score"]
+        self.assertEqual(result["players"][0]["absolute_error"], 0)
+        self.assertEqual(result["teams"][0]["credited"], 3)

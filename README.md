@@ -636,6 +636,17 @@ when known, point_value on the release frame. Unknown values can be null.
 Review events do not contribute to the box score. Uncertainty and evidence
 coverage are reported alongside the counts.
 
+The event evaluator can also compare confirmed box-score credit against
+independently labeled totals for the same interval. Add an optional
+`box_score` object to the reference JSON with `teams` and `players` lists.
+Each entry supplies `team`, a `player_id` for player entries, and the
+nonnegative counts independently verified for that entity. Declare every
+event type that contributes to those counts in `event_types`. For example,
+declaring `SHOT_ATTEMPT` and `TURNOVER` covers block and steal credit when
+those credits are recorded on the parent events. Reports give signed and
+absolute error for each supplied total, retain unavailable values as null,
+and list confirmed events excluded because they cross the reference boundary.
+
 After local visual review, supply `--reviewed-events $shotReviews`. Each JSON
 entry identifies the existing review candidate by candidate_start_frame_id,
 provides the enclosing start_frame_id and end_frame_id, and records team,
