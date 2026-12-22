@@ -58,7 +58,10 @@ class BasketballRunTests(unittest.TestCase):
                               events[-1]["shot_event_id"]), ("ASSIST", "E0001", "E0002"))
             self.assertEqual(score["review_event_ids"], [events[-1]["event_id"]])
             self.assertEqual(score["teams"], [dict(team="A", passes=1, passes_received=1, shot_attempts=2,
-                                                  made=1, missed=1, points=3, makes_without_point_value=0)])
+                                                  made=1, missed=1, points=3, makes_without_point_value=0,
+                                                  field_goals_made=1, field_goals_attempted=1,
+                                                  three_pointers_made=1, three_pointers_attempted=1,
+                                                  free_throws_made=None, free_throws_attempted=None)])
             run(root, root/"automatic", hoop)
             automatic = json.loads((root/"automatic"/"box_score.json").read_text())
             self.assertEqual(automatic["teams"][0]["points"], 0)
@@ -87,5 +90,9 @@ class BasketballRunTests(unittest.TestCase):
         self.assertEqual(score["players"], [])
         self.assertEqual(score["teams"][0]["shot_attempts"], 1)
         self.assertEqual(score["teams"][0]["missed"], 1)
+        self.assertIsNone(score["teams"][0]["field_goals_attempted"])
+        typed = box_scores([dict(event, shot_value=1)])
+        self.assertEqual(typed["teams"][0]["free_throws_attempted"], 1)
+        self.assertEqual(typed["teams"][0]["free_throws_made"], 0)
         self.assertEqual(score["unattributed_event_ids"], ["E0001"])
         self.assertEqual([r["frame_id"] for r in event["evidence"]], [1, 6, 7])

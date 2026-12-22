@@ -634,7 +634,11 @@ entry identifies the existing review candidate by candidate_start_frame_id,
 provides the enclosing start_frame_id and end_frame_id, and records team,
 outcome, source, and evidence_frames including both endpoints. An optional
 player_id can attribute the attempt when the jersey is verified. An optional
-point_value can score a verified make. Reviewed events retain their own
+point_value can score a verified make. An optional shot_value classifies a reviewed
+attempt as a free throw (1), two-point field goal (2), or three-point field
+goal (3), including misses. Known point values classify made shots. Shot
+splits count only classified attempts and use null when no classified
+attempt supports that split. Reviewed events retain their own
 provenance. An unresolved shooter can contribute to team totals without
 contributing to an individual box score.
 

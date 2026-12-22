@@ -20,6 +20,18 @@ STATE_LABELS = {
     "EXCLUDED": "NO_CONTROL",
 }
 BOX_FIELDS = ("passes", "passes_received", "shot_attempts", "made", "missed", "points", "makes_without_point_value")
+SHOT_SPLITS = ("field_goals", "three_pointers", "free_throws")
+SHOT_FIELDS = tuple(f"{kind}_{suffix}" for kind in SHOT_SPLITS for suffix in ("made", "attempted"))
+
+
+def tally_fields(tally):
+    result = {k: tally[k] for k in BOX_FIELDS}
+    for kind in SHOT_SPLITS:
+        attempted = f"{kind}_attempted"
+        result[attempted] = tally.get(attempted)
+        result[f"{kind}_made"] = tally[f"{kind}_made"] if attempted in tally else None
+    return result
+
 
 
 def possession_rows(timeline, players, balls):
@@ -94,6 +106,16 @@ def box_scores(events):
                 fields.append((outcome.lower(), 1))
             if outcome == "MADE":
                 fields.append(("makes_without_point_value", 1) if points is None else ("points", points))
+            value = event.get("shot_value", points)
+            if value is not None:
+                if type(value) is not int or value not in (1, 2, 3) or (points is not None and points != value):
+                    raise ValueError("Inconsistent shot classification")
+                categories = {1: ("free_throws",), 2: ("field_goals",),
+                              3: ("field_goals", "three_pointers")}[value]
+                for category in categories:
+                    fields.append((f"{category}_attempted", 1))
+                    if outcome == "MADE":
+                        fields.append((f"{category}_made", 1))
             if player is None:
                 unattributed.append(event_id)
             for field, value in fields:
@@ -102,14 +124,13 @@ def box_scores(events):
                     credit(event_id, team, player, field, value)
         else:
             raise ValueError(f"Unknown event type {stat}")
-    return dict(players=[dict(team=team, player_id=pid, **{k: tally[k] for k in BOX_FIELDS})
+    return dict(players=[dict(team=team, player_id=pid, **tally_fields(tally))
                          for (team, pid), tally in sorted(players.items())],
-                teams=[dict(team=team, **{k: tally[k] for k in BOX_FIELDS}) for team, tally in sorted(teams.items())],
+                teams=[dict(team=team, **tally_fields(tally)) for team, tally in sorted(teams.items())],
                 review_event_ids=review, unattributed_event_ids=unattributed,
                 contributions=contributions,
                 unavailable_statistics={k: None for k in (
-                    "field_goals_made", "field_goals_attempted", "three_pointers_made", "three_pointers_attempted",
-                    "free_throws_made", "free_throws_attempted", "assists", "offensive_rebounds",
+                    "assists", "offensive_rebounds",
                     "defensive_rebounds", "steals", "turnovers", "blocks")})
 
 
@@ -124,6 +145,7 @@ def apply_shot_reviews(events, rows, reviews):
         team, outcome = review["team"], review["outcome"]
         player = review.get("player_id")
         points = review.get("point_value")
+        shot_value = review.get("shot_value", points)
         source = review["source"]
         matches = [e for e in events if e["event_type"] == "SHOT_ATTEMPT" and e["status"] == "REVIEW"
                    and e["start_frame_id"] == candidate]
@@ -141,10 +163,13 @@ def apply_shot_reviews(events, rows, reviews):
                 (points is not None and (type(points) is not int or points not in (1, 2, 3)
                                          or outcome != "MADE"))):
             raise ValueError("Invalid reviewed team, actor, outcome, point value or source")
+        if shot_value is not None and (type(shot_value) is not int or shot_value not in (1, 2, 3)
+                                       or (points is not None and points != shot_value)):
+            raise ValueError("Invalid reviewed shot classification")
         used.add(candidate)
         event.update(start_frame_id=start, end_frame_id=end, timestamp_s=frames[start],
                      end_timestamp_s=frames[end], player_id=player, team=team, status="CONFIRMED",
-                     outcome=outcome, points=points, confidence=None, review_source=source,
+                     outcome=outcome, points=points, shot_value=shot_value, confidence=None, review_source=source,
                      candidate_start_frame_id=candidate)
         event["evidence"].extend(dict(kind="reviewed_native_frame", frame_id=f, timestamp_s=frames[f])
                                  for f in sorted(set(evidence)))
@@ -201,8 +226,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     output.mkdir(parents=True, exist_ok=False)
     for name, value in (("events.json", events), ("box_score.json", scores), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS))
-    write_csv(output/"team_box_score.csv", scores["teams"], ("team", *BOX_FIELDS))
+    write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS))
+    write_csv(output/"team_box_score.csv", scores["teams"], ("team", *BOX_FIELDS, *SHOT_FIELDS))
     write_csv(output/"possession_uncertainty.csv", observed, tuple(observed[0]))
     if video:
         from visualization.timeline import render
