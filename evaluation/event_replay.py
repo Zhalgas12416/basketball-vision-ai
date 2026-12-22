@@ -89,6 +89,12 @@ def evaluate(events, reference):
     labels = reference["events"]
     if any(r["event_type"] not in kinds for r in labels):
         raise ValueError("Reference event type lies outside its declared coverage")
+    shot_outcome = reference.get("shot_outcome")
+    if shot_outcome is not None:
+        if kinds != {"SHOT_ATTEMPT"} or shot_outcome not in ("MADE", "MISSED"):
+            raise ValueError("An outcome-specific reference must cover only made or missed shots")
+        if any(row.get("outcome") != shot_outcome for row in labels):
+            raise ValueError("Reference shot outcome lies outside its declared coverage")
     for rows in (events, labels):
         ids = set()
         for row in rows:
@@ -100,9 +106,12 @@ def evaluate(events, reference):
                 raise ValueError("Expected ordered native event bounds")
     if any(not first <= r["start_frame_id"] <= r["end_frame_id"] <= last for r in labels):
         raise ValueError("Reference events must lie inside the annotated interval")
+    covered_events = events if shot_outcome is None else [
+        row for row in events if row["event_type"] == "SHOT_ATTEMPT" and row.get("outcome") == shot_outcome
+    ]
     report = {}
     for kind in sorted(kinds):
-        scoped = [p for p in events if p["event_type"] == kind
+        scoped = [p for p in covered_events if p["event_type"] == kind
                   and first <= p["start_frame_id"] <= p["end_frame_id"] <= last]
         truth = [r for r in labels if r["event_type"] == kind]
         report[kind] = {
@@ -111,8 +120,10 @@ def evaluate(events, reference):
         }
     result = dict(source=reference["source"], first_frame_id=first, last_frame_id=last,
                   matching="ordered_one_to_one_native_interval_overlap", per_type=report)
+    if shot_outcome is not None:
+        result["shot_outcome"] = shot_outcome
     if "box_score" in reference:
-        confirmed = [e for e in events if e["status"] == "CONFIRMED" and e["event_type"] in kinds]
+        confirmed = [e for e in covered_events if e["status"] == "CONFIRMED" and e["event_type"] in kinds]
         inside = [e for e in confirmed if first <= e["start_frame_id"] <= e["end_frame_id"] <= last]
         boundary = [e["event_id"] for e in confirmed if e["start_frame_id"] <= last and e["end_frame_id"] >= first
                     and (e["start_frame_id"] < first or e["end_frame_id"] > last)]

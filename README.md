@@ -670,6 +670,17 @@ temporary controller includes the shooter track for review. Opt in with
 `--sparse-rim-review` to surface brief gaps around rim height when accepted
 ball observations show a descent on both sides. The queue records an unknown
 outcome, and the candidate contributes no statistics without adjudication.
+
+Compare an event ledger with an independent native-frame reference using
+`python -m evaluation.event_replay EVENTS REFERENCE REPORT`. Run the
+comparison separately for automatic and review-assisted ledgers. When the
+reference exhaustively labels makes but lacks misses, declare
+`"event_types": ["SHOT_ATTEMPT"]` and `"shot_outcome": "MADE"`. The report
+then measures recognition of made shots, including false made-shot
+predictions. Omit the outcome filter only when the reference covers all shot
+attempts. If you include reference box-score totals in an outcome-filtered
+comparison, supply only totals for the selected outcome.
+
 Confirmed pass counts require a
 continuous observed same-team transfer. A transfer that meets the same
 observation requirements but includes a temporary identity goes to review

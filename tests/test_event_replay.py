@@ -4,6 +4,25 @@ from evaluation.event_replay import evaluate
 
 
 class EventReplayTests(unittest.TestCase):
+    def test_made_shot_reference_excludes_other_outcomes_from_scoring(self):
+        made = dict(event_type="SHOT_ATTEMPT", outcome="MADE", start_frame_id=4, end_frame_id=8)
+        reference = dict(source="fixture", event_types=["SHOT_ATTEMPT"], shot_outcome="MADE",
+                         first_frame_id=0, last_frame_id=20, events=[dict(made, event_id="R1")])
+        events = [
+            dict(made, event_id="E1", status="REVIEW"),
+            dict(made, event_id="E2", status="REVIEW", outcome="UNKNOWN"),
+            dict(made, event_id="E3", status="CONFIRMED", outcome="MISSED"),
+            dict(made, event_id="E4", status="CONFIRMED", start_frame_id=12, end_frame_id=16),
+        ]
+        result = evaluate(events, reference)
+        self.assertEqual(result["shot_outcome"], "MADE")
+        report = result["per_type"]["SHOT_ATTEMPT"]
+        self.assertEqual(report["confirmed"]["precision"], 0)
+        self.assertEqual(report["including_review"]["precision"], .5)
+        self.assertEqual(report["including_review"]["recall"], 1)
+        with self.assertRaisesRegex(ValueError, "outcome lies outside"):
+            evaluate(events, dict(reference, shot_outcome="MISSED"))
+
     def test_review_coverage_is_separate_and_duplicates_are_false_positives(self):
         event = dict(event_type="SHOT_ATTEMPT", start_frame_id=4, end_frame_id=8)
         reference = dict(source="fixture", event_types=["SHOT_ATTEMPT"], first_frame_id=0, last_frame_id=10,
