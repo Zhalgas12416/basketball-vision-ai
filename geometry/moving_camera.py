@@ -13,6 +13,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from configs.config import CONTROL_MAX_STEP_S
 from geometry.calibration import fit_calibration
 
 
@@ -162,17 +163,30 @@ def load_camera_timeline(path, capture, reference):
     return table.to_pylist(), json.loads(metadata[b"anchor_rims"])
 
 
-def rim_segments(evidence, camera, anchor_rims):
+def rim_segments(evidence, camera, anchor_rims, *, bridge_missing_frame=False):
     """Stabilize rim evidence locally and break flight at a view change or gap."""
     def key(pair):
         _, geometry = pair
         return geometry["anchor_id"] if geometry["rim"] is not None else None
 
-    for anchor, group in groupby(zip(evidence, camera, strict=True), key=key):
+    pairs = list(zip(evidence, camera, strict=True))
+    anchors = [key(pair) for pair in pairs]
+    if bridge_missing_frame:
+        for index, (frame, _) in enumerate(pairs[1:-1], 1):
+            before, after = pairs[index - 1][0], pairs[index + 1][0]
+            if (anchors[index] is None and anchors[index - 1] is not None
+                    and anchors[index - 1] == anchors[index + 1]
+                    and frame["state"] == "MISSING"
+                    and frame.get("ball_u") is None and frame.get("ball_v") is None
+                    and after["frame_id"] - before["frame_id"] == 2
+                    and after["timestamp_s"] - before["timestamp_s"] <= CONTROL_MAX_STEP_S):
+                # Retain the explicit missing observation inside the same view.
+                anchors[index] = anchors[index - 1]
+    for anchor, group in groupby(zip(anchors, pairs, strict=True), key=lambda item: item[0]):
         if anchor is None or anchor_rims.get(anchor) is None:
             continue
         stabilized = []
-        for frame, row in group:
+        for _, (frame, row) in group:
             copy = dict(frame)
             if frame.get("ball_u") is not None and frame.get("ball_v") is not None:
                 point = np.reshape(row["image_to_anchor"], (3, 3)) @ [frame["ball_u"], frame["ball_v"], 1]

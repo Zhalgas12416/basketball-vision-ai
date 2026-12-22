@@ -38,3 +38,19 @@ class MovingCameraTests(unittest.TestCase):
         frame = spans[0][0][0]
         self.assertEqual((frame["ball_u"],frame["ball_v"]), (55,45))
         self.assertEqual(frame["native_ball"], (85,65))
+
+    def test_sparse_review_keeps_one_unobserved_frame_between_equal_anchors(self):
+        inverse = [1,0,0,0,1,0,0,0,1]
+        rim = [50,40,90,55]
+        evidence = [dict(frame_id=i,timestamp_s=i/30,state="UNASSIGNED",ball_u=85,ball_v=65)
+                    for i in range(3)]
+        evidence[1].update(state="MISSING",ball_u=None,ball_v=None)
+        good = dict(anchor_id="left",rim=rim,image_to_anchor=inverse)
+        missing = dict(anchor_id=None,rim=None,image_to_anchor=None)
+        rows = [good,missing,good]
+        segment, = rim_segments(evidence, rows, {"left": rim}, bridge_missing_frame=True)
+        self.assertEqual([r["frame_id"] for r in segment[0]], [0,1,2])
+        self.assertIsNone(segment[0][1]["ball_u"])
+        rows[2] = dict(good,anchor_id="right")
+        self.assertEqual(len(list(rim_segments(evidence,rows,{"left":rim,"right":rim},
+                                               bridge_missing_frame=True))), 2)

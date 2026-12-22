@@ -376,7 +376,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         shot_candidates(evidence, hoop, events, temporary, sparse_rim_review)
     else:
         from geometry.moving_camera import rim_segments
-        for segment, rim in rim_segments(evidence, *camera):
+        for segment, rim in rim_segments(evidence, *camera, bridge_missing_frame=sparse_rim_review):
             segment_events = list(recognize_events(segment, hoop=rim))
             shot_candidates(segment, rim, segment_events, review_temporary_events(segment, rim), sparse_rim_review)
             for event in segment_events:
