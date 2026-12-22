@@ -188,20 +188,24 @@ def recognize_events(frames, hoop=None):
         if event:
             yield event
 
-def review_temporary_passes(frames, hoop=None):
-    """Surface observed transfers where at least one actor is unnamed."""
+def review_temporary_events(frames, hoop=None):
+    """Surface observed passes and shot releases with unresolved actors."""
     temporary = {f["frame_id"]: f for f in frames
                  if f.get("possession_status") == "TEMPORARY_IDENTITY" and f["state"] == "PLAYER_CONTROL"
                  and f.get("temporary_track_id") and f.get("controller_team") in ("A", "B")}
     if not temporary:
         return
     by_frame = {f["frame_id"]: f for f in frames}
-    replay = (dict(f, controller=("temporary", f["temporary_track_id"])) if f["frame_id"] in temporary
+    replay = (dict(f, controller=("temporary", f["temporary_track_id"]), shot_outcome=None, point_value=None)
+              if f["frame_id"] in temporary
               else f for f in frames)
     for candidate in recognize_events(replay, hoop):
+        start, end = candidate["start_frame_id"], candidate["end_frame_id"]
+        if candidate["event_type"] == "SHOT_ATTEMPT" and start in temporary:
+            candidate.update(player_id=None, shooter_track_id=temporary[start]["temporary_track_id"])
+            yield candidate
         if candidate["event_type"] != "PASS":
             continue
-        start, end = candidate["start_frame_id"], candidate["end_frame_id"]
         if start not in temporary and end not in temporary:
             continue
         sender, receiver = by_frame[start], by_frame[end]

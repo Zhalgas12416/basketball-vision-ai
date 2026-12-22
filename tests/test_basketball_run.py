@@ -99,6 +99,18 @@ class BasketballRunTests(unittest.TestCase):
             self.assertEqual(item["sender_track_id"], "A#1")
             scores = json.loads((root/"temporary"/"box_score.json").read_text())
             self.assertFalse(any(row["stat"] == "passes" for row in scores["contributions"]))
+            players[0]["persistent_id"] = "A#1"
+            players[1]["persistent_id"] = players[2]["persistent_id"] = None
+            pq.write_table(pa.Table.from_pylist(players), root/"players.parquet")
+            run(root, root/"temporary_shot", hoop)
+            events = json.loads((root/"temporary_shot"/"events.json").read_text())
+            shot, = [e for e in events if e.get("shooter_track_id") == "A#2"]
+            self.assertEqual((shot["status"], shot["player_id"], shot["start_frame_id"]), ("REVIEW", None, 4))
+            queue = json.loads((root/"temporary_shot"/"review_queue.json").read_text())
+            self.assertTrue(any(r.get("shooter_track_id") == "A#2" for r in queue))
+            scores = json.loads((root/"temporary_shot"/"box_score.json").read_text())
+            self.assertFalse(any(row["stat"] == "shot_attempts" for row in scores["contributions"]))
+
 
 
     def test_review_confirms_team_attempt_without_fabricating_player(self):

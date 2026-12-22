@@ -624,7 +624,9 @@ observations contribute event evidence. The event log includes native frame
 IDs, timestamps, the actor when available, and supporting ball coordinates.
 Each event includes `evidence_playback` with start and end seconds relative
 to the exported clip, covering the event and all its supporting observations.
-One-camera shot hypotheses go to review. Confirmed pass counts require a
+One-camera shot hypotheses go to review. An observed release from a
+temporary controller includes the shooter track for review.
+Confirmed pass counts require a
 continuous observed same-team transfer. A transfer that meets the same
 observation requirements but includes a temporary identity goes to review
 with the source track IDs and any available persistent player identity.

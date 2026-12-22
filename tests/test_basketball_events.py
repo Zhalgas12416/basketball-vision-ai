@@ -1,6 +1,6 @@
 import unittest
 
-from events.basketball_events import possession_transitions, recognize_events, review_temporary_passes
+from events.basketball_events import possession_transitions, recognize_events, review_temporary_events
 
 
 def sample(i, ball, controller=None, state=None, **extra):
@@ -37,14 +37,25 @@ class BasketballEventsTests(unittest.TestCase):
                             temporary_track_id="D1"), controller_team="A")
         last = sample(3, (63, 41), "A#2", temporary_track_id="D2")
         frames = [first, sample(1, (28, 38)), sample(2, (47, 39)), last]
-        candidate, = review_temporary_passes(frames)
+        candidate, = review_temporary_events(frames)
         self.assertEqual((candidate["event_type"], candidate["status"]), ("PASS", "REVIEW"))
         self.assertEqual((candidate["player_id"], candidate["recipient_id"]), (None, "A#2"))
         self.assertEqual((candidate["sender_track_id"], candidate["recipient_track_id"]), ("D1", "D2"))
         self.assertEqual(list(recognize_events(frames)), [])
-        self.assertEqual(list(review_temporary_passes([*frames[:-1], dict(last, temporary_track_id="D1")])), [])
-        self.assertEqual(list(review_temporary_passes([first, sample(1, None), *frames[2:]])), [])
-        self.assertEqual(list(review_temporary_passes([*frames[:-1], dict(last, controller_team="B")])), [])
+        self.assertEqual(list(review_temporary_events([*frames[:-1], dict(last, temporary_track_id="D1")])), [])
+        self.assertEqual(list(review_temporary_events([first, sample(1, None), *frames[2:]])), [])
+        self.assertEqual(list(review_temporary_events([*frames[:-1], dict(last, controller_team="B")])), [])
+
+    def test_shot_from_temporary_track_keeps_release_without_credit(self):
+        release = dict(sample(0, (53, 48), state="PLAYER_CONTROL", temporary_track_id="D1",
+                              possession_status="TEMPORARY_IDENTITY", shot_outcome="MADE", point_value=3),
+                       controller_team="A")
+        frames = [release, sample(1, (84, 22)), sample(2, (92, 10)),
+                  sample(3, (100, 17)), sample(4, (101, 27))]
+        shot, = review_temporary_events(frames, (90, 18, 110, 22))
+        self.assertEqual((shot["event_type"], shot["status"], shot["outcome"]), ("SHOT_ATTEMPT", "REVIEW", "MADE"))
+        self.assertEqual((shot["shooter_track_id"], shot["player_id"], shot["points"]), ("D1", None, None))
+        self.assertEqual(shot["evidence"][0]["kind"], "release")
 
     def test_missing_contested_and_opponent_transfers_are_not_passes(self):
         release = sample(0, (10, 40), "A#1")

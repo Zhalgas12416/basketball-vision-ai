@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 
 from events.basketball_events import (
     POSSESSION_TRANSITIONS, possession_transitions, recognize_events, review_assists, review_rebounds,
-    review_rim_approaches, review_temporary_passes,
+    review_rim_approaches, review_temporary_events,
 )
 
 
@@ -275,7 +275,7 @@ def review_queue(events, scores, video_start_s):
             player_id=event["player_id"], team=event["team"], outcome=event["outcome"],
             linked_event_ids=[event[key] for key in ("shot_event_id", "pass_event_id") if key in event],
             evidence=event["evidence"],
-            **{key: event[key] for key in ("sender_track_id", "recipient_track_id") if key in event},
+            **{key: event[key] for key in ("sender_track_id", "recipient_track_id", "shooter_track_id") if key in event},
         ))
     return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
 
@@ -302,6 +302,11 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     else:
         evidence = observed
     events = list(recognize_events(evidence, hoop=hoop))
+    temporary = list(review_temporary_events(evidence, hoop))
+    shots = [event for event in events if event["event_type"] == "SHOT_ATTEMPT"]
+    events.extend(event for event in temporary if event["event_type"] == "SHOT_ATTEMPT"
+                  and not any(shot["start_frame_id"] <= event["end_frame_id"]
+                              and shot["end_frame_id"] >= event["start_frame_id"] for shot in shots))
     events.extend(review_rim_approaches(evidence, hoop, events))
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
@@ -325,7 +330,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
         events.append(event)
-    for index, event in enumerate(review_temporary_passes(evidence, hoop), len(events) + 1):
+    passes = (event for event in temporary if event["event_type"] == "PASS")
+    for index, event in enumerate(passes, len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
         events.append(event)
