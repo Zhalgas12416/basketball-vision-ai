@@ -21,9 +21,9 @@ from geometry.trajectory import reconstruct
 from timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
 
 
-def export_timeline(perception, model, destination):
+def export_timeline(perception, model, destination, *, role_video=None):
     """Apply the fixed production-independent trajectory defaults without labels."""
-    sequence, players, teams = join_experimental(perception, perception, model)
+    sequence, players, teams = join_experimental(perception, perception, model, role_video=role_video)
     times, coordinates = arrays(sequence)
     result = reconstruct(times, coordinates, "gap_ca", **cfg.DEFAULTS)
     timeline, balls, flat = assemble(sequence, players, teams, coordinates, result)
@@ -38,6 +38,7 @@ def export_timeline(perception, model, destination):
                     same_frame_duplicate_claims=sum(n - 1 for n in claims.values()))
     metrics = dict(frames=len(timeline), identity=identity,
                    duration_s=float(times[-1] - times[0]),
+                   possession_role_veto_rows=sum(bool(p.get("possession_role_veto")) for p in players),
                    reconstructed_ball_frames=int(np.isfinite(result["xy"][:, 0]).sum()), raw_ball_frames=int(np.isfinite(coordinates[:, 0]).sum()),
                    accepted_ball_frames=int(result["accepted"].sum()),
                    calibration=model, trajectory_options=cfg.DEFAULTS)
@@ -60,7 +61,7 @@ def load_perception_cache(cache, video, policy, model, end):
 
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None, perception_cache=None):
+        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -101,7 +102,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
     else:
         perception = perception_cache
     analytics_start = perf_counter()
-    projection = export_timeline(perception, model, analytics)
+    projection = export_timeline(perception, model, analytics,
+                                 role_video=video if dark_lower_leg_veto else None)
     if projection["frames"] != capture["frames"]:
         raise ValueError("Perception frame count differs from the exported native timeline")
     event_start = perf_counter()
@@ -118,7 +120,9 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                    raw_ball_frames=projection["raw_ball_frames"],
                    accepted_ball_frames=projection["accepted_ball_frames"],
                    specialist=counts if perception_cache is None else None,
-                   perception_reused=perception_cache is not None, events=result, elapsed_s=finished-start)
+                   perception_reused=perception_cache is not None,
+                   dark_lower_leg_veto=dark_lower_leg_veto,
+                   possession_role_veto_rows=projection["possession_role_veto_rows"], events=result, elapsed_s=finished-start)
     (out/"summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
 
@@ -133,8 +137,11 @@ if __name__ == "__main__":
     parser.add_argument("--ball-diameter", type=float, default=32.)
     parser.add_argument("--reviewed-events", type=Path)
     parser.add_argument("--perception-cache", type=Path, help="reuse the perception directory from a completed run")
+    parser.add_argument("--dark-lower-leg-veto", action="store_true",
+                        help="opt in to the local dark-trouser possession profile")
     parser.add_argument("--render", action="store_true")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
-                         reviewed_events=args.reviewed_events, perception_cache=args.perception_cache), indent=2))
+                         reviewed_events=args.reviewed_events, perception_cache=args.perception_cache,
+                         dark_lower_leg_veto=args.dark_lower_leg_veto), indent=2))
