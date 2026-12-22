@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from dataclasses import replace
 from hashlib import file_digest
 import json
 from math import isfinite
@@ -13,7 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from adapters.video import read_reference
+from adapters.video import iter_frames, read_reference
 from basketball_run import run as export_events
 from configs import config, trajectory as cfg
 from experimental_pipeline import run as perceive
@@ -23,9 +24,46 @@ from geometry.trajectory import reconstruct
 from timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
 
 
-def export_timeline(perception, model, destination, *, role_video=None, camera=None):
+def rim_ball_fallback(sequence, camera, video):
+    """Fill native ball gaps around currently registered rims, preserving the cache."""
+    from adapters.basketball_yolox import load_specialist
+
+    counts = {"calls": 0, "boxes": 0}
+    targets = {ball.frame_id: row["rim"] for (_, ball), row in zip(sequence, camera, strict=True)
+               if ball.bbox_xyxy is None and row["rim"] is not None}
+    if not targets:
+        return counts
+    side = 640
+    detect = load_specialist((0, 0, side, side), config.BALL_MIN_CONFIDENCE, counts=counts)
+    first = sequence[0][1]
+    last = sequence[-1][1]
+    pending = set(targets)
+    for frame in iter_frames(video, first.timestamp_s, last.timestamp_s + 1e-7):
+        rim = targets.get(frame.frame_id)
+        if rim is None:
+            continue
+        pending.remove(frame.frame_id)
+        index = frame.frame_id - first.frame_id
+        people, ball = sequence[index]
+        if ball.frame_id != frame.frame_id or abs(ball.timestamp_s - frame.timestamp_s) > 1e-6:
+            raise ValueError("Rim crop differs from the native ball frame")
+        w, h = frame.image.size
+        if min(w, h) < side:
+            raise ValueError("Rim ball fallback requires a raster at least 640 by 640 pixels")
+        x = max(0, min(w-side, round((rim[0]+rim[2])/2-side/2)))
+        y = max(0, min(h-side, round((rim[1]+rim[3])/2-side/2)))
+        hits = detect(ball.clip_id, replace(frame, ball_roi=(x, y, x+side, y+side)))
+        if hits:
+            sequence[index] = people, hits[0]
+    if pending:
+        raise ValueError("Source video did not cover all requested rim crops")
+    return counts
+
+
+def export_timeline(perception, model, destination, *, role_video=None, camera=None, rim_ball_video=None):
     """Apply the fixed production-independent trajectory defaults without labels."""
     sequence, players, teams = join_experimental(perception, perception, model, role_video=role_video, camera=camera)
+    rim_stats = rim_ball_fallback(sequence, camera, rim_ball_video) if rim_ball_video is not None else None
     times, coordinates = arrays(sequence)
     result = reconstruct(times, coordinates, "gap_ca", **cfg.DEFAULTS)
     timeline, balls, flat = assemble(sequence, players, teams, coordinates, result)
@@ -44,6 +82,9 @@ def export_timeline(perception, model, destination, *, role_video=None, camera=N
                    reconstructed_ball_frames=int(np.isfinite(result["xy"][:, 0]).sum()), raw_ball_frames=int(np.isfinite(coordinates[:, 0]).sum()),
                    accepted_ball_frames=int(result["accepted"].sum()),
                    calibration=model, trajectory_options=cfg.DEFAULTS)
+    if rim_stats is not None:
+        metrics["rim_ball_specialist"] = rim_stats
+        metrics["ball_sources"] = dict(Counter(ball.source for _, ball in sequence))
     (destination/"trajectory_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     return metrics
 
@@ -63,12 +104,14 @@ def load_perception_cache(cache, video, policy, model, end):
 
 
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
-        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False, camera_timeline=None):
+        reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False, camera_timeline=None, rim_ball=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
     if end is not None and (not isfinite(end) or end - ref["timestamp_s"] <= .8):
         raise ValueError("Select a native interval longer than the 0.8-second team calibration")
+    if rim_ball and camera_timeline is None:
+        raise ValueError("Rim ball fallback requires a moving-camera timeline")
     if camera_timeline is not None and (hoop is not None or ball_roi is not None):
         raise ValueError("Moving-camera runs require full-frame ball search and per-frame rims")
     width, height = ref["image_size"]
@@ -108,7 +151,7 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
     analytics_start = perf_counter()
     camera = load_camera_timeline(camera_timeline, capture, ref) if camera_timeline is not None else None
     projection = export_timeline(perception, model, analytics, role_video=video if dark_lower_leg_veto else None,
-                                 camera=camera[0] if camera is not None else None)
+                                 camera=camera[0] if camera is not None else None, rim_ball_video=video if rim_ball else None)
     if projection["frames"] != capture["frames"]:
         raise ValueError("Perception frame count differs from the exported native timeline")
     if camera_timeline is not None:
@@ -130,6 +173,9 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                    perception_reused=perception_cache is not None,
                    dark_lower_leg_veto=dark_lower_leg_veto,
                    possession_role_veto_rows=projection["possession_role_veto_rows"], events=result, elapsed_s=finished-start)
+    if rim_ball:
+        summary["rim_ball_specialist"] = projection["rim_ball_specialist"]
+        summary["ball_sources"] = projection["ball_sources"]
     if camera is not None:
         summary["moving_camera"] = dict(registered_frames=sum(r["anchor_id"] is not None for r in camera[0]),
                                         visible_rim_frames=sum(r["rim"] is not None for r in camera[0]))
@@ -153,9 +199,11 @@ if __name__ == "__main__":
     parser.add_argument("--sparse-rim-review", action="store_true",
                         help="queue observed rim crossings separated by a brief evidence gap")
     parser.add_argument("--camera-timeline", type=Path, help="native geometry exported by geometry.moving_camera")
+    parser.add_argument("--rim-ball-fallback", action="store_true", help="fill ball gaps with the moving rim crop")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
                          reviewed_events=args.reviewed_events, perception_cache=args.perception_cache,
                          dark_lower_leg_veto=args.dark_lower_leg_veto,
-                         sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline), indent=2))
+                         sparse_rim_review=args.sparse_rim_review, camera_timeline=args.camera_timeline,
+                         rim_ball=args.rim_ball_fallback), indent=2))

@@ -628,7 +628,10 @@ anchors. Include reference shots of both baskets and intermediate views.
 The run landmark reference must be the first native frame of the exported
 geometry interval. The timeline is bound to the original video and aligned
 to native frame IDs and timestamps. Moving-camera runs use full-frame ball
-search. A failed registration leaves floor positions unavailable on that
+search. Add `--rim-ball-fallback` to run the existing CPU specialist on a
+640-pixel window following the registered rim when the primary detector
+has no observation. It works with a saved perception cache and records
+added candidates separately. A failed registration leaves floor positions unavailable on that
 frame. Rims come from calibrated anchor views. Geometric shot review uses
 continuous evidence from one anchor at a time and keeps native evidence
 coordinates in the event ledger.
