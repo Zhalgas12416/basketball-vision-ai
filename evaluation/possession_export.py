@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 from possession_evaluation import match
 
 
-def evaluate(predictions, players, labels, first_frame):
+def evaluate(predictions, players, labels, first_frame, ball_rows=None):
     people = defaultdict(list)
     for player in players:
         key = player["clip_id"], player["frame_id"]
@@ -21,6 +21,13 @@ def evaluate(predictions, players, labels, first_frame):
     indexed = {(r["clip_id"], int(r["frame_id"])): r for r in predictions}
     if len(indexed) != len(predictions):
         raise ValueError("Possession predictions must have unique clip and frame keys")
+    balls = None
+    if ball_rows is not None:
+        balls = {(r["clip_id"], r["frame_id"]): r for r in ball_rows}
+        if len(balls) != len(ball_rows) or balls.keys() != indexed.keys():
+            raise ValueError("Ball trajectory and possession require identical unique frame keys")
+        if any(abs(float(indexed[k]["timestamp_s"]) - balls[k]["timestamp_s"]) > 1e-6 for k in balls):
+            raise ValueError("Ball trajectory and possession timestamps differ")
     counts, states, gaps, details = Counter(), Counter(), Counter(), []
     seen = set()
     for label in labels:
@@ -56,6 +63,10 @@ def evaluate(predictions, players, labels, first_frame):
                 gap = "outside_prediction"
             elif prediction.get("ball_u") in (None, "") or prediction.get("ball_v") in (None, ""):
                 gap = "no_accepted_ball_observation"
+                if balls is not None:
+                    ball = balls[key]
+                    gap = ("ball_observation_rejected" if ball["raw_u"] is not None and ball["raw_v"] is not None
+                           else "no_raw_ball_detection")
             elif expected is None:
                 gap = "no_unique_reference_owner_match"
             else:
@@ -91,10 +102,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("predictions", "players", "labels", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--ball-trajectory", type=Path, help="separate missing detections from filtered observations")
     parser.add_argument("--first-frame", type=int, default=0)
     args = parser.parse_args()
     report = evaluate(read_csv(args.predictions), pq.read_table(args.players).to_pylist(),
-                      read_csv(args.labels), args.first_frame)
+                      read_csv(args.labels), args.first_frame,
+                      pq.read_table(args.ball_trajectory).to_pylist() if args.ball_trajectory else None)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
