@@ -6,7 +6,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, possession_rows, run
+from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, missed_pass_reviews, possession_rows, run
 
 
 class BasketballRunTests(unittest.TestCase):
@@ -112,6 +112,22 @@ class BasketballRunTests(unittest.TestCase):
             self.assertFalse(any(row["stat"] == "shot_attempts" for row in scores["contributions"]))
 
 
+
+    def test_reviewed_pass_can_credit_only_verified_actor(self):
+        timeline = [dict(frame_id=i, timestamp_s=i/10) for i in range(10)]
+        review = dict(event_type="PASS", start_frame_id=2, end_frame_id=7, team="B",
+                      player_id="B#13", source="review fixture", evidence_frames=[2, 4, 7])
+        event, = missed_pass_reviews([], timeline, [review])
+        event["event_id"] = "E0001"
+        scores = box_scores([event])
+        self.assertEqual(scores["teams"][0]["passes"], 1)
+        self.assertEqual(scores["teams"][0]["passes_received"], 1)
+        self.assertEqual([(p["player_id"], p["passes"]) for p in scores["players"]], [("B#13", 1)])
+        self.assertEqual(scores["unattributed_event_ids"], ["E0001"])
+        with self.assertRaisesRegex(ValueError, "cannot overlap"):
+            list(missed_pass_reviews([event], timeline, [review]))
+        with self.assertRaisesRegex(ValueError, "Invalid reviewed pass"):
+            list(missed_pass_reviews([], timeline, [dict(review, recipient_id="A#7")]))
 
     def test_review_can_add_a_missed_automatic_shot_once(self):
         rows = [dict(frame_id=i, timestamp_s=i/10) for i in range(10)]

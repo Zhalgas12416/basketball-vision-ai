@@ -673,6 +673,13 @@ attempt supports that split. Reviewed events retain their own
 provenance. An unresolved shooter can contribute to team totals without
 contributing to an individual box score.
 
+To add a visually verified pass missing from the automatic log, give it
+`event_type: PASS`, its team and source, and native start, flight evidence,
+and receipt frames in the same review format. Include `player_id` and
+`recipient_id` wherever the actors can be verified. Confirmed team totals
+include the transfer, while individual credit requires a verified identity
+for that actor. Unresolved attribution remains in the review queue.
+
 To adjudicate a generated assist or rebound, add an entry to the review JSON
 with event_type, event_id, decision (CONFIRMED or REJECTED), source, and
 evidence_frames containing the candidate's start and end frames. Use IDs

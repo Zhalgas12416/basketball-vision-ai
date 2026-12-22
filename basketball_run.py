@@ -96,12 +96,15 @@ def box_scores(events):
         if stat == "PASS":
             recipient = event["recipient_id"]
             if not player or not recipient:
-                review.append(event_id)
-                continue
-            if recipient == player:
+                if not event.get("review_source"):
+                    review.append(event_id)
+                    continue
+                unattributed.append(event_id)
+            if player is not None and recipient == player:
                 raise ValueError("A pass requires distinct player identities")
             for actor, field in ((player, "passes"), (recipient, "passes_received")):
-                credit(event_id, team, actor, field)
+                if actor is not None:
+                    credit(event_id, team, actor, field)
                 credit(event_id, team, None, field)
         elif stat == "SHOT_ATTEMPT":
             outcome, points = event["outcome"], event["points"]
@@ -233,6 +236,35 @@ def apply_shot_reviews(events, rows, reviews):
                                  for f in sorted(set(evidence)))
 
 
+def missed_pass_reviews(events, rows, reviews):
+    """Add independently reviewed same-team transfers without inventing an actor."""
+    native = {row["frame_id"]: row["timestamp_s"] for row in rows}
+    for review in reviews:
+        start, end = review["start_frame_id"], review["end_frame_id"]
+        evidence = review["evidence_frames"]
+        if (type(start) is not int or type(end) is not int or start >= end
+                or any(type(frame) is not int for frame in evidence)
+                or not {start, end, *evidence} <= native.keys() or not {start, end} <= set(evidence)
+                or len(set(evidence)) < 3 or any(not start <= frame <= end for frame in evidence)):
+            raise ValueError("A reviewed pass requires native release, flight, and receipt evidence")
+        if any(event["event_type"] in ("PASS", "SHOT_ATTEMPT") and event["status"] != "REJECTED"
+               and event["start_frame_id"] < end and event["end_frame_id"] > start for event in events):
+            raise ValueError("A missed pass review cannot overlap an existing pass or shot")
+        team, source = review["team"], review["source"]
+        sender, recipient = review.get("player_id"), review.get("recipient_id")
+        if (team not in ("A", "B") or not isinstance(source, str) or not source.strip()
+                or (sender is not None and sender == recipient)
+                or any(value is not None and (not isinstance(value, str)
+                       or not re.fullmatch(rf"{team}#[0-9]{{1,2}}(?:-[0-9]+)?", value))
+                       for value in (sender, recipient))):
+            raise ValueError("Invalid reviewed pass team, actors or source")
+        yield dict(event_type="PASS", status="CONFIRMED", confidence=None, outcome=None, points=None,
+                   team=team, player_id=sender, recipient_id=recipient, review_source=source,
+                   start_frame_id=start, end_frame_id=end, timestamp_s=native[start], end_timestamp_s=native[end],
+                   evidence=[dict(kind="reviewed_native_frame", frame_id=frame, timestamp_s=native[frame])
+                             for frame in sorted(set(evidence))])
+
+
 def apply_context_reviews(events, rows, reviews):
     """Confirm or reject a generated candidate while retaining its native evidence."""
     native = {row["frame_id"]: row["timestamp_s"] for row in rows}
@@ -340,7 +372,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
     events.extend(assists)
-    apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") != "SHOT_ATTEMPT"])
+    apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") not in ("PASS", "SHOT_ATTEMPT")])
     for index, event in enumerate(possession_transitions(evidence), len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
@@ -349,6 +381,10 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     for index, event in enumerate(passes, len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
+        events.append(event)
+    pass_reviews = [r for r in reviews if r.get("event_type") == "PASS"]
+    for index, event in enumerate(missed_pass_reviews(events, observed, pass_reviews), len(events) + 1):
+        event.update(event_id=f"E{index:04d}", input_mode="reviewed", clip_id=observed[0]["clip_id"])
         events.append(event)
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     origin = observed[0]["timestamp_s"]
@@ -387,7 +423,7 @@ if __name__ == "__main__":
     parser.add_argument("--hoop", type=float, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
     parser.add_argument("--oracle", type=Path, help="dense independent event evidence aligned to the analytics timeline")
     parser.add_argument("--video", type=Path)
-    parser.add_argument("--reviewed-events", type=Path, help="local native-frame reviews of candidates and missed shots")
+    parser.add_argument("--reviewed-events", type=Path, help="local native-frame reviews of candidates and missed events")
     parser.add_argument("--sparse-rim-review", action="store_true",
                         help="queue observed rim crossings separated by a brief evidence gap")
     args = parser.parse_args()
