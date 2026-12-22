@@ -86,6 +86,20 @@ class BasketballRunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unique"):
                 box_scores([events[0], events[0]])
             self.assertEqual(len(automatic["review_event_ids"]), 2)
+            players[0]["persistent_id"] = None
+            pq.write_table(pa.Table.from_pylist(players), root/"players.parquet")
+            run(root, root/"temporary", hoop)
+            candidate, = [e for e in json.loads((root/"temporary"/"events.json").read_text())
+                          if e["event_type"] == "PASS"]
+            self.assertEqual(candidate["status"], "REVIEW")
+            self.assertIsNone(candidate["player_id"])
+            self.assertEqual(candidate["recipient_id"], "A#2")
+            queue = json.loads((root/"temporary"/"review_queue.json").read_text())
+            item = next(item for item in queue if item["event_id"] == candidate["event_id"])
+            self.assertEqual(item["sender_track_id"], "A#1")
+            scores = json.loads((root/"temporary"/"box_score.json").read_text())
+            self.assertFalse(any(row["stat"] == "passes" for row in scores["contributions"]))
+
 
     def test_review_confirms_team_attempt_without_fabricating_player(self):
         rows = [dict(frame_id=i, timestamp_s=i*.04) for i in range(10)]

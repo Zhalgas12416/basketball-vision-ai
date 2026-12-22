@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 
 from events.basketball_events import (
     POSSESSION_TRANSITIONS, possession_transitions, recognize_events, review_assists, review_rebounds,
-    review_rim_approaches,
+    review_rim_approaches, review_temporary_passes,
 )
 
 
@@ -275,6 +275,7 @@ def review_queue(events, scores, video_start_s):
             player_id=event["player_id"], team=event["team"], outcome=event["outcome"],
             linked_event_ids=[event[key] for key in ("shot_event_id", "pass_event_id") if key in event],
             evidence=event["evidence"],
+            **{key: event[key] for key in ("sender_track_id", "recipient_track_id") if key in event},
         ))
     return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
 
@@ -321,6 +322,10 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     events.extend(assists)
     apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") != "SHOT_ATTEMPT"])
     for index, event in enumerate(possession_transitions(evidence), len(events) + 1):
+        event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
+                     clip_id=observed[0]["clip_id"])
+        events.append(event)
+    for index, event in enumerate(review_temporary_passes(evidence, hoop), len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
         events.append(event)

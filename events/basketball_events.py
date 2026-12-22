@@ -188,6 +188,32 @@ def recognize_events(frames, hoop=None):
         if event:
             yield event
 
+def review_temporary_passes(frames, hoop=None):
+    """Surface observed transfers where at least one actor is unnamed."""
+    temporary = {f["frame_id"]: f for f in frames
+                 if f.get("possession_status") == "TEMPORARY_IDENTITY" and f["state"] == "PLAYER_CONTROL"
+                 and f.get("temporary_track_id") and f.get("controller_team") in ("A", "B")}
+    if not temporary:
+        return
+    by_frame = {f["frame_id"]: f for f in frames}
+    replay = (dict(f, controller=("temporary", f["temporary_track_id"])) if f["frame_id"] in temporary
+              else f for f in frames)
+    for candidate in recognize_events(replay, hoop):
+        if candidate["event_type"] != "PASS":
+            continue
+        start, end = candidate["start_frame_id"], candidate["end_frame_id"]
+        if start not in temporary and end not in temporary:
+            continue
+        sender, receiver = by_frame[start], by_frame[end]
+        source_track, target_track = sender.get("temporary_track_id"), receiver.get("temporary_track_id")
+        if not source_track or not target_track or source_track == target_track:
+            continue
+        candidate.update(status="REVIEW", confidence=None, player_id=sender.get("controller"),
+                         recipient_id=receiver.get("controller"), sender_track_id=source_track,
+                         recipient_track_id=target_track)
+        yield candidate
+
+
 def review_rim_approaches(frames, hoop, attributed_events):
     """Send clear observed rim approaches with unknown release to video review."""
     if hoop is None:

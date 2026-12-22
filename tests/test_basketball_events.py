@@ -1,6 +1,6 @@
 import unittest
 
-from events.basketball_events import possession_transitions, recognize_events
+from events.basketball_events import possession_transitions, recognize_events, review_temporary_passes
 
 
 def sample(i, ball, controller=None, state=None, **extra):
@@ -31,6 +31,20 @@ class BasketballEventsTests(unittest.TestCase):
         self.assertEqual((event["event_type"], event["status"]), ("PASS", "CONFIRMED"))
         self.assertEqual((event["player_id"], event["recipient_id"]), ("A#1", "A#2"))
         self.assertEqual([r["frame_id"] for r in event["evidence"]], [100, 101, 102, 103])
+
+    def test_temporary_transfer_is_reviewable_without_player_attribution(self):
+        first = dict(sample(0, (10, 40), state="PLAYER_CONTROL", possession_status="TEMPORARY_IDENTITY",
+                            temporary_track_id="D1"), controller_team="A")
+        last = sample(3, (63, 41), "A#2", temporary_track_id="D2")
+        frames = [first, sample(1, (28, 38)), sample(2, (47, 39)), last]
+        candidate, = review_temporary_passes(frames)
+        self.assertEqual((candidate["event_type"], candidate["status"]), ("PASS", "REVIEW"))
+        self.assertEqual((candidate["player_id"], candidate["recipient_id"]), (None, "A#2"))
+        self.assertEqual((candidate["sender_track_id"], candidate["recipient_track_id"]), ("D1", "D2"))
+        self.assertEqual(list(recognize_events(frames)), [])
+        self.assertEqual(list(review_temporary_passes([*frames[:-1], dict(last, temporary_track_id="D1")])), [])
+        self.assertEqual(list(review_temporary_passes([first, sample(1, None), *frames[2:]])), [])
+        self.assertEqual(list(review_temporary_passes([*frames[:-1], dict(last, controller_team="B")])), [])
 
     def test_missing_contested_and_opponent_transfers_are_not_passes(self):
         release = sample(0, (10, 40), "A#1")

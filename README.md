@@ -625,7 +625,10 @@ IDs, timestamps, the actor when available, and supporting ball coordinates.
 Each event includes `evidence_playback` with start and end seconds relative
 to the exported clip, covering the event and all its supporting observations.
 One-camera shot hypotheses go to review. Confirmed pass counts require a
-continuous observed same-team transfer. Possession acquisition and release
+continuous observed same-team transfer. A transfer that meets the same
+observation requirements but includes a temporary identity goes to review
+with the source track IDs and any available persistent player identity.
+Possession acquisition and release
 require observed ball positions across a transition and two consecutive frames
 of named control. These events carry evidence and contribute no box-score counts.
 Points require a confirmed make
