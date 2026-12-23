@@ -58,26 +58,48 @@ def request_gaps(camera, coordinates, accepted, *, budget=12):
 def request_lateral_gaps(camera, coordinates, accepted, excluded, *, budget=12):
     """Look for a near-rim descent ending outside either side of the basket."""
     observed = [i for i, row in enumerate(camera) if accepted[i] and row["rim"] is not None]
+    present = np.isfinite(coordinates).all(axis=1)
+    occupied = set(excluded)
+
+    def eligible(i, j):
+        first, last = camera[i], camera[j]
+        if not .18 <= last["timestamp_s"]-first["timestamp_s"] <= .60:
+            return False
+        x, y = _relative(coordinates[i], first["rim"])
+        u, v = _relative(coordinates[j], last["rim"])
+        if not (abs(x) <= .65 and -1.35 <= y <= -.25 and .90 <= abs(u) <= 1.55 and .30 <= v <= 1.35):
+            return False
+        if any(k in occupied for k in range(i+1, j)):
+            return False
+        registered = [k for k in range(i, j+1) if camera[k]["rim"] is not None]
+        return (len(registered) >= .7*(j-i+1)
+                and all(camera[k]["anchor_id"] == first["anchor_id"] for k in registered)
+                and all(camera[b]["timestamp_s"]-camera[a]["timestamp_s"] <= .16
+                        for a, b in zip(registered, registered[1:]))
+                and any(not present[k] for k in registered[1:-1]))
+
     requests = []
     for i, j in zip(observed, observed[1:]):
         if len(requests) >= budget:
-            break
-        first, last = camera[i], camera[j]
-        if not .18 <= last["timestamp_s"]-first["timestamp_s"] <= .60:
-            continue
-        if any(k in excluded for k in range(i+1, j)):
-            continue
-        registered = [k for k in range(i, j+1) if camera[k]["rim"] is not None]
-        if (len(registered) < .7*(j-i+1)
-                or any(camera[k]["anchor_id"] != first["anchor_id"] for k in registered)
-                or any(camera[b]["timestamp_s"]-camera[a]["timestamp_s"] > .16
-                       for a, b in zip(registered, registered[1:]))
-                or not any(not np.isfinite(coordinates[k]).all() for k in registered[1:-1])):
-            continue
-        x, y = _relative(coordinates[i], first["rim"])
-        u, v = _relative(coordinates[j], last["rim"])
-        if abs(x) <= .65 and -1.35 <= y <= -.25 and .90 <= abs(u) <= 1.55 and .30 <= v <= 1.35:
+            return requests
+        if eligible(i, j):
             requests.append(RimGap(i, j, lateral=True))
+            occupied.update(range(i+1, j))
+    # A valid observation inside the descent must not suppress recovery of its remaining holes.
+    for offset, i in enumerate(observed):
+        if len(requests) >= budget:
+            break
+        x, y = _relative(coordinates[i], camera[i]["rim"])
+        if abs(x) > .65 or not -1.35 <= y <= -.25:
+            continue
+        for index in range(offset+2, len(observed)):
+            j = observed[index]
+            if camera[j]["timestamp_s"]-camera[i]["timestamp_s"] > .60:
+                break
+            if eligible(i, j):
+                requests.append(RimGap(i, j, lateral=True))
+                occupied.update(range(i+1, j))
+                break
     return requests
 
 

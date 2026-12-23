@@ -42,6 +42,19 @@ class RimForegroundTests(unittest.TestCase):
         points[9] = (95, 30)
         self.assertEqual(request_backfills(camera, points, accepted, set()), [])
 
+    def test_lateral_request_keeps_intervening_observed_ball_positions(self):
+        rim = [80, 44, 120, 56]
+        camera = [dict(timestamp_s=i*.04, rim=rim, anchor_id="left") for i in range(9)]
+        points = np.full((len(camera), 2), np.nan)
+        points[0], points[5], points[8] = (98, 25), (125, 48), (143, 72)
+        accepted = np.isfinite(points).all(axis=1)
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, set()), [RimGap(0, 8, lateral=True)])
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, {2}), [])
+        for index in range(1, 8):
+            points[index] = (125, 48)
+            accepted[index] = True
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, set()), [])
+
     def test_requires_an_empty_gap_with_accepted_same_view_brackets(self):
         rim = [80, 44, 120, 56]
         camera = [dict(timestamp_s=i*.04, rim=rim, anchor_id="left") for i in range(6)]
