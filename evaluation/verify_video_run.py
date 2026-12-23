@@ -119,23 +119,40 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                         or event["outcome"] != "MADE"):
                     raise ValueError("Scoreboard evidence differs from the credited team scoring")
                 used.add(frame)
-                if event["player_id"] is not None:
+                if event["player_id"] is not None or any(row["kind"] == "shooter_release" for row in event["evidence"]):
                     shooter_events.append(event)
         if status["scoreboard"] != dict(readings=len(readings), updates=len(changes), corroborated=len(used)):
             raise ValueError("Scoreboard totals differ from the replay report")
-        if len(shooter_events) != status.get("shot_attribution", {}).get("attributed", 0):
+        if sum(event["player_id"] is not None for event in shooter_events) != status.get("shot_attribution", {}).get("attributed", 0):
             raise ValueError("Scoreboard player credit lacks an attribution report")
-        if shooter_events:
+        if shooter_events or "shot_launch_recovery" in status:
             from collections import defaultdict
-            from events.shot_attribution import _identity, flight_support, release_support
+            from events.shot_attribution import _identity, flight_support, release_support, with_recovered_launch
 
             balls = pq.read_table(run/"analytics/ball_trajectory.parquet").to_pylist()
             players = pq.read_table(run/"analytics/players.parquet").to_pylist()
             by_frame = defaultdict(dict)
             for player in players:
                 by_frame[player["frame_id"]][player["temp_track_id"]] = player
+            recovered = {}
+            if "shot_launch_recovery" in status:
+                recovered = load(event_export/"shot_launch_recovery.json")
+                if status["shot_launch_recovery"] != dict(requests=len(recovered), observations=sum(map(len,recovered.values()))):
+                    raise ValueError("Launch recovery totals differ from the replay report")
+                original = {row["frame_id"]: row for row in balls}
+                shot_starts = {str(event["start_frame_id"]) for event in events if event["event_type"] == "SHOT_ATTEMPT"}
+                for key, measurements in recovered.items():
+                    ids = [row["frame_id"] for row in measurements]
+                    if (key not in shot_starts or ids != sorted(set(ids))
+                            or any(original[row["frame_id"]]["raw_u"] is not None
+                                   or native[row["frame_id"]] != row["timestamp_s"] or not row["accepted"]
+                                   or not all(isfinite(row[field]) for field in ("raw_u", "raw_v", "foreground_score"))
+                                   for row in measurements)):
+                        raise ValueError("Invalid launch observations on the native shot timeline")
             for event in shooter_events:
-                release = release_support(event, balls, by_frame)
+                observations = recovered.get(str(event["start_frame_id"]), ())
+                shot_balls = with_recovered_launch(balls, observations)
+                release = release_support(event, shot_balls, by_frame, sustained=bool(observations))
                 observations = [row for row in event["evidence"] if row["kind"] == "shooter_release"]
                 if (release is None or release[0] != event.get("shooter_track_id")
                         or [(row["frame_id"], row["raw_u"], row["raw_v"]) for row in release[1]]
@@ -144,12 +161,14 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                 track, frames = release
                 center = frames[1]
                 shooter = by_frame[center["frame_id"]][track]
-                flight = flight_support(event, balls, frames, shooter["y2"]-shooter["y1"])
+                flight = flight_support(event, shot_balls, frames, shooter["y2"]-shooter["y1"])
                 observed_flight = [row for row in event["evidence"] if row["kind"] == "shooter_flight"]
                 if (not flight
                         or [(row["frame_id"], row["raw_u"], row["raw_v"]) for row in flight[1:]]
                         != [(row["frame_id"], row["ball_u"], row["ball_v"]) for row in observed_flight]):
                     raise ValueError("Credited shooter lacks observed flight between release and rim")
+                if event["player_id"] is None:
+                    continue
                 segment = shooter["segment"]
                 local_track = [p for p in players if p["temp_track_id"] == track and p["segment"] == segment
                                and p["team"] == event["team"] and abs(p["timestamp_s"]-center["timestamp_s"]) <= 1.6]

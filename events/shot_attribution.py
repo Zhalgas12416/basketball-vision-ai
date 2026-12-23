@@ -1,6 +1,7 @@
 """Resolve a shooter from a unique observed release and a supported jersey."""
 
 from collections import defaultdict
+from itertools import takewhile
 from math import hypot
 
 import numpy as np
@@ -17,30 +18,41 @@ def _proximity(ball, player):
     return hypot(dx, dy)/height
 
 
-def release_support(event, balls, players):
+def release_support(event, balls, players, *, sustained=False):
     """Require two fresh close observations and a subsequent upward separation."""
     observed = [ball for ball in balls if ball["accepted"]
                 and event["timestamp_s"]-1.8 <= ball["timestamp_s"] < event["timestamp_s"]]
     candidates = defaultdict(list)
-    for previous, current, following in zip(observed, observed[1:], observed[2:]):
-        if (current["timestamp_s"]-previous["timestamp_s"] > .12
-                or following["timestamp_s"]-current["timestamp_s"] > .3):
+    for i, (previous, current, following) in enumerate(zip(observed, observed[1:], observed[2:])):
+        time = current["timestamp_s"]
+        if time-previous["timestamp_s"] > .12 or following["timestamp_s"]-time > .3:
             continue
+        path = list(takewhile(lambda row: row["timestamp_s"]-time <= .3, observed[i+2:])) if sustained else [following]
         for track, player in players.get(current["frame_id"], {}).items():
             old = players.get(previous["frame_id"], {}).get(track)
-            later = players.get(following["frame_id"], {}).get(track)
-            if (old is None or later is None or any(row["team"] != event["team"] for row in (old, player, later))
-                    or len({row["segment"] for row in (old, player, later)}) != 1):
+            if (old is None or old["team"] != event["team"] or player["team"] != event["team"]
+                    or old["segment"] != player["segment"]):
                 continue
             close = max(_proximity(previous, old), _proximity(current, player))
-            separation = _proximity(following, later) - close
-            rise = (current["raw_v"]-following["raw_v"])/(player["y2"]-player["y1"])
-            if close <= .25 and separation >= .18 and rise >= .15:
-                candidates[track].append((previous, current, following))
+            if close > .25:
+                continue
+            recent = current
+            for following in path:
+                later = players.get(following["frame_id"], {}).get(track)
+                if (later is None or later["team"] != event["team"] or later["segment"] != player["segment"]
+                        or (sustained and (following["timestamp_s"]-recent["timestamp_s"] > .12
+                                           or following["raw_v"]-recent["raw_v"] > .04*(player["y2"]-player["y1"])))):
+                    break
+                separation = _proximity(following, later) - close
+                rise = (current["raw_v"]-following["raw_v"])/(player["y2"]-player["y1"])
+                if separation >= .18 and rise >= .15:
+                    candidates[track].append((previous, current, following))
+                    break
+                recent = following
     if len(candidates) != 1:
         return None
     track, releases = next(iter(candidates.items()))
-    return track, releases[-1]
+    return track, (releases[0] if sustained else releases[-1])
 
 
 def flight_support(event, balls, release, height):
@@ -80,29 +92,58 @@ def _identity(track_rows, votes, team):
     return None
 
 
-def attribute_scoreboard_shots(events, balls, players, video, blue_team):
+def _shot_launch(event, balls, players, *, sustained=False):
+    result = release_support(event, balls, players, sustained=sustained)
+    if result is None:
+        return None
+    track, release = result
+    shooter = players[release[1]["frame_id"]][track]
+    flight = flight_support(event, balls, release, shooter["y2"]-shooter["y1"])
+    if flight:
+        return track, release, flight, shooter["segment"]
+    return None
+
+
+def with_recovered_launch(balls, observations):
+    """Add native measurements to a private, shot-specific view of the ball timeline."""
+    recovered = {row["frame_id"]: row for row in observations}
+    return [recovered.get(ball["frame_id"], ball) for ball in balls]
+
+
+def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, launch_camera=None):
     """Use targeted source crops without changing the persistent identity timeline."""
     by_frame, by_track = defaultdict(dict), defaultdict(list)
     for player in players:
         key = player["temp_track_id"]
         by_frame[player["frame_id"]][key] = player
         by_track[key].append(player)
-    requests, targets = [], defaultdict(dict)
+    eligible, launches = [], {}
     for event in events:
         if (event["event_type"] != "SHOT_ATTEMPT" or event["status"] != "CONFIRMED"
                 or event["player_id"] is not None
                 or not any(row["kind"] == "scoreboard_increase" for row in event["evidence"])):
             continue
-        result = release_support(event, balls, by_frame)
-        if result is None:
+        eligible.append(event)
+        launches[event["start_frame_id"]] = _shot_launch(event, balls, by_frame)
+    recovered = {}
+    if launch_camera is not None:
+        from adapters.launch_foreground import recover_launches
+
+        pending = [event for event in eligible if launches[event["start_frame_id"]] is None]
+        recovered = recover_launches(video, launch_camera, balls, pending)
+        for event in pending:
+            start = event["start_frame_id"]
+            if recovered.get(start):
+                launches[start] = _shot_launch(event, with_recovered_launch(balls, recovered[start]), by_frame,
+                                                sustained=True)
+
+    requests, targets = [], defaultdict(dict)
+    for event in eligible:
+        key = event["start_frame_id"]
+        launch = launches[key]
+        if launch is None:
             continue
-        track, release = result
-        key = release[1]["frame_id"]
-        shooter = by_frame[key][track]
-        flight = flight_support(event, balls, release, shooter["y2"]-shooter["y1"])
-        if not flight:
-            continue
-        segment = shooter["segment"]
+        track, release, flight, segment = launch
         rows = [row for row in by_track[track] if row["segment"] == segment and row["team"] == event["team"]
                 and abs(row["timestamp_s"]-release[1]["timestamp_s"]) <= 1.6]
         requests.append((event, track, release, flight, rows))
@@ -132,19 +173,26 @@ def attribute_scoreboard_shots(events, balls, players, video, blue_team):
     for event, track, release, flight, rows in requests:
         reads = [votes[row["frame_id"], track] for row in rows if (row["frame_id"], track) in votes]
         identity = _identity(rows, reads, event["team"])
-        if identity is None or any(p["temp_track_id"] != track and p["persistent_id"] is not None
-                                  and p["persistent_id"].split("-")[0] == identity.split("-")[0]
-                                  for row in rows for p in by_frame[row["frame_id"]].values()):
+        conflict = identity is not None and any(
+            p["temp_track_id"] != track and p["persistent_id"] is not None
+            and p["persistent_id"].split("-")[0] == identity.split("-")[0]
+            for row in rows for p in by_frame[row["frame_id"]].values())
+        key = event["start_frame_id"]
+        if (identity is None or conflict) and key not in recovered:
             continue
-        event.update(player_id=identity, shooter_track_id=track)
+        event["shooter_track_id"] = track
         event["evidence"].extend(dict(kind="shooter_release", frame_id=row["frame_id"], timestamp_s=row["timestamp_s"],
                                       ball_u=row["raw_u"], ball_v=row["raw_v"]) for row in release)
         event["evidence"].extend(dict(kind="shooter_flight", frame_id=row["frame_id"], timestamp_s=row["timestamp_s"],
                                       ball_u=row["raw_u"], ball_v=row["raw_v"]) for row in flight[1:])
+        if identity is None or conflict:
+            continue
+        event["player_id"] = identity
         event["evidence"].extend(reads)
         if not reads:
             named = next(row for row in rows if row["persistent_id"] == identity)
             event["evidence"].append(dict(kind="shooter_persistent_id", frame_id=named["frame_id"],
                                           timestamp_s=named["timestamp_s"], player_id=identity))
         credited += 1
-    return dict(release_candidates=len(requests), sampled_crops=sum(map(len, targets.values())), attributed=credited)
+    summary = dict(release_candidates=len(requests), sampled_crops=sum(map(len, targets.values())), attributed=credited)
+    return summary, recovered

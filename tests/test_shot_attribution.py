@@ -30,6 +30,18 @@ class ShotAttributionTests(unittest.TestCase):
         self.assertIsNone(_identity([dict(persistent_id="B#8")], crop_votes, "B"))
         self.assertEqual(_identity([dict(persistent_id="B#8")], [], "B"), "B#8")
 
+    def test_sustained_release_requires_a_continuous_upward_sequence(self):
+        event = dict(team="B", timestamp_s=2.)
+        balls = [dict(frame_id=i, timestamp_s=1+i*.04, accepted=True, raw_u=x, raw_v=y)
+                 for i,(x,y) in enumerate(((100,100),(102,96),(118,84),(145,71)))]
+        box = dict(x1=80., y1=100., x2=120., y2=200., team="B", segment=0)
+        players = {i: {"D1": box} for i in range(4)}
+        self.assertIsNone(release_support(event, balls, players))
+        track, support = release_support(event, balls, players, sustained=True)
+        self.assertEqual((track, [row["frame_id"] for row in support]), ("D1", [0,1,3]))
+        balls[2]["raw_v"] = 183
+        self.assertIsNone(release_support(event, balls, players, sustained=True))
+
     def test_observed_flight_requires_an_apex_with_no_large_gap_or_backtrack(self):
         rim = dict(kind="above_rim_descent", timestamp_s=1.2, ball_u=90., ball_v=40.)
         event = dict(evidence=[rim])

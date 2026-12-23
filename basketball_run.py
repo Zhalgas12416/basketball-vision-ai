@@ -406,7 +406,8 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 
 
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
-        camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None):
+        camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None,
+        shot_launch_recovery=False):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -421,6 +422,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Scoreboard corroboration requires automatic shot evidence")
     if shot_attribution_blue_team is not None and (scoreboard is None or shot_attribution_blue_team not in ("A", "B")):
         raise ValueError("Shot attribution requires a scoreboard and a configured blue-print jersey team")
+    if shot_launch_recovery and (camera is None or shot_attribution_blue_team is None):
+        raise ValueError("Shot launch recovery requires moving-camera geometry and shot attribution")
     if camera is not None:
         if hoop is not None:
             raise ValueError("Choose either a fixed hoop or moving-camera geometry")
@@ -460,6 +463,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     scoreboard_export = None
     shot_attribution = None
+    recovered_launches = {}
     if scoreboard is not None:
         from adapters.scoreboard import read_scoreboard
         from events.scoreboard_scoring import corroborate_shots
@@ -470,7 +474,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         if shot_attribution_blue_team is not None:
             from events.shot_attribution import attribute_scoreboard_shots
 
-            shot_attribution = attribute_scoreboard_shots(events, balls, players, score_video, shot_attribution_blue_team)
+            shot_attribution, recovered_launches = attribute_scoreboard_shots(
+                events, balls, players, score_video, shot_attribution_blue_team,
+                launch_camera=camera[0] if shot_launch_recovery else None)
     events.extend(review_rebounds(evidence, events))
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     for index, event in enumerate(events, 1):
@@ -527,11 +533,17 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
                                                       for event in events))
     if shot_attribution is not None:
         summary["shot_attribution"] = shot_attribution
+    if shot_launch_recovery:
+        summary["shot_launch_recovery"] = dict(requests=len(recovered_launches),
+                                               observations=sum(map(len,recovered_launches.values())))
     output.mkdir(parents=True, exist_ok=False)
     if foreground is not None:
         (output/"rim_foreground.json").write_text(json.dumps(foreground, indent=2)+"\n", encoding="utf-8")
     if scoreboard_export is not None:
         (output/"scoreboard.json").write_text(json.dumps(scoreboard_export, indent=2)+"\n", encoding="utf-8")
+    if shot_launch_recovery:
+        (output/"shot_launch_recovery.json").write_text(
+            json.dumps(recovered_launches, indent=2)+"\n", encoding="utf-8")
     for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
@@ -569,6 +581,8 @@ if __name__ == "__main__":
                         help="opt in to corroborating shot candidates with a configured scoreboard")
     parser.add_argument("--shot-attribution-blue-team", choices=("A", "B"),
                         help="use release and jersey evidence when this team wears light jerseys with blue digits")
+    parser.add_argument("--shot-launch-recovery", action="store_true",
+                        help="search native frames just before the first observed shot flight")
     args = parser.parse_args()
     if args.scoreboard and not args.moving_camera:
         parser.error("scoreboard replay requires saved moving-camera geometry to verify the source")
@@ -592,4 +606,5 @@ if __name__ == "__main__":
     print(json.dumps(run(args.analytics, args.out, args.hoop, args.oracle, args.video, args.reviewed_events,
                          sparse_rim_review=args.sparse_rim_review, camera=camera,
                          rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard,
-                         rim_backfill=args.rim_backfill, shot_attribution_blue_team=args.shot_attribution_blue_team), indent=2))
+                         rim_backfill=args.rim_backfill, shot_attribution_blue_team=args.shot_attribution_blue_team,
+                         shot_launch_recovery=args.shot_launch_recovery), indent=2))

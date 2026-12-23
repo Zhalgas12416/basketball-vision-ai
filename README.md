@@ -678,6 +678,11 @@ and credits the player only when an observed release is tied to a single
 track with consistent identity evidence. The event keeps the native
 release and jersey frames. Its team credit is preserved when the shooter
 remains in review.
+Add `--shot-launch-recovery` with moving-camera geometry to search empty
+frames up to 0.55 seconds before the first observed flight of a confirmed
+shot. A trajectory forecast locates the search crop. Only foreground
+measurements participate in release attribution. A supported track can
+appear in the review queue while the jersey identity remains unresolved.
 
 ```powershell
 & $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile
