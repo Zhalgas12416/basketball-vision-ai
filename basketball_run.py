@@ -323,6 +323,9 @@ def review_queue(events, scores, video_start_s):
             evidence=event["evidence"],
             **{key: event[key] for key in ("sender_track_id", "recipient_track_id", "shooter_track_id",
                                           "shooter_candidate_id") if key in event},
+            **({"temporary_track_id": event["temporary_track_id"]}
+               if event["event_type"] == "REBOUND" and any(row["kind"].startswith("outside_rim_")
+                                                          for row in event["evidence"]) else {}),
         ))
     return sorted(items, key=lambda item: (item["start_frame_id"], item["event_id"]))
 
@@ -408,7 +411,7 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
         camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None,
         shot_attribution_dark_zero_team=None,
-        shot_launch_recovery=False):
+        shot_launch_recovery=False, outside_rim_perception=None):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -419,6 +422,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Rim foreground recovery requires moving-camera sparse review and automatic evidence")
     if rim_backfill and rim_foreground_video is None:
         raise ValueError("Rim backfill requires foreground recovery")
+    if outside_rim_perception is not None and (camera is None or rim_foreground_video is None):
+        raise ValueError("Outside-rim review requires moving-camera foreground recovery")
     if scoreboard is not None and oracle is not None:
         raise ValueError("Scoreboard corroboration requires automatic shot evidence")
     jersey_teams = [team for team in (shot_attribution_blue_team, shot_attribution_dark_zero_team) if team is not None]
@@ -496,7 +501,6 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
     events.extend(assists)
-    apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") not in ("PASS", "SHOT_ATTEMPT")])
     for index, event in enumerate(possession_transitions(evidence), len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="oracle" if oracle else "automatic",
                      clip_id=observed[0]["clip_id"])
@@ -510,6 +514,26 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     for index, event in enumerate(missed_pass_reviews(events, observed, pass_reviews), len(events) + 1):
         event.update(event_id=f"E{index:04d}", input_mode="reviewed", clip_id=observed[0]["clip_id"])
         events.append(event)
+    outside_summary = None
+    if outside_rim_perception is not None:
+        from events.rim_exit import propose_rim_exits
+
+        roles = pq.read_table(outside_rim_perception/"team_timeline.parquet").to_pylist()
+        native = {row["frame_id"]: row["timestamp_s"] for row in observed}
+        if (not roles or any(native.get(row["frame_id"]) != row["timestamp_s"] for row in roles)):
+            raise ValueError("Outside-rim review roles must match the native perception timeline")
+        expected = {(p["frame_id"], p["temp_track_id"]): p["team"]
+                    for p in roles if p["team"] != "NONPLAYER"}
+        actual = {(p["frame_id"], p["temp_track_id"]): p["team"] for p in players}
+        if actual != {key: team if team in ("A", "B") else None for key, team in expected.items()}:
+            raise ValueError("Outside-rim review roles differ from the analytics policy")
+        rebounds, outside_summary, outside_details = propose_rim_exits(
+            rim_foreground_video, events, camera[0], balls, players, roles, foreground["observations"])
+        for index, event in enumerate(rebounds, len(events)+1):
+            event.update(event_id=f"E{index:04d}", input_mode="automatic", clip_id=observed[0]["clip_id"],
+                         shot_event_id=shots[event["shot_start_frame_id"]])
+            events.append(event)
+    apply_context_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") not in ("PASS", "SHOT_ATTEMPT")])
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
     origin = observed[0]["timestamp_s"]
     for event in events:
@@ -540,6 +564,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     if shot_launch_recovery:
         summary["shot_launch_recovery"] = dict(requests=len(recovered_launches),
                                                observations=sum(map(len,recovered_launches.values())))
+    if outside_summary is not None:
+        summary["outside_rim_review"] = outside_summary
     output.mkdir(parents=True, exist_ok=False)
     if foreground is not None:
         (output/"rim_foreground.json").write_text(json.dumps(foreground, indent=2)+"\n", encoding="utf-8")
@@ -548,6 +574,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     if shot_launch_recovery:
         (output/"shot_launch_recovery.json").write_text(
             json.dumps(recovered_launches, indent=2)+"\n", encoding="utf-8")
+    if outside_summary is not None:
+        (output/"outside_rim_review.json").write_text(
+            json.dumps(outside_details, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     for name, value in (("events.json", events), ("box_score.json", scores), ("review_queue.json", queue), ("summary.json", summary)):
         (output/name).write_text(json.dumps(value, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     write_csv(output/"player_box_score.csv", scores["players"], ("team", "player_id", *BOX_FIELDS, *SHOT_FIELDS, *CONTEXT_FIELDS))
@@ -589,6 +618,8 @@ if __name__ == "__main__":
                         help="look for an isolated bright jersey 0 on this dark-kit team")
     parser.add_argument("--shot-launch-recovery", action="store_true",
                         help="search native frames just before the first observed shot flight")
+    parser.add_argument("--outside-rim-review-perception", type=Path,
+                        help="propose misses and rebounds with the frozen role perception cache")
     args = parser.parse_args()
     if args.scoreboard and not args.moving_camera:
         parser.error("scoreboard replay requires saved moving-camera geometry to verify the source")
@@ -604,6 +635,10 @@ if __name__ == "__main__":
         if b"anchor_rims" not in metadata or b"video_sha256" not in metadata:
             parser.error("camera geometry is missing its source or rim metadata")
         score_video = args.scoreboard[0] if args.scoreboard else None
+        if args.outside_rim_review_perception is not None:
+            cache = json.loads((args.outside_rim_review_perception/"summary.json").read_text(encoding="utf-8"))
+            if cache.get("video_sha256", "").encode() != metadata[b"video_sha256"]:
+                parser.error("outside-rim review perception differs from the saved camera source")
         for source in {args.video, args.rim_foreground_video, score_video} - {None}:
             with source.open("rb") as file:
                 if file_digest(file, "sha256").hexdigest().encode() != metadata[b"video_sha256"]:
@@ -614,4 +649,5 @@ if __name__ == "__main__":
                          rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard,
                          rim_backfill=args.rim_backfill, shot_attribution_blue_team=args.shot_attribution_blue_team,
                          shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
-                         shot_launch_recovery=args.shot_launch_recovery), indent=2))
+                         shot_launch_recovery=args.shot_launch_recovery,
+                         outside_rim_perception=args.outside_rim_review_perception), indent=2))

@@ -1,7 +1,7 @@
 """Verify native evidence and box-score attribution in a completed video run."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import file_digest
 import json
 from math import isfinite
@@ -25,6 +25,64 @@ def source_frames(video, start, end):
                 break
             if seconds >= start:
                 yield index, seconds, frame.width, frame.height
+
+
+def check_outside_rim(analytics, perception, source, events, supplements, details, report):
+    from adapters.rebound_foreground import recover_rebound_gaps
+    from events.rim_exit import outside_exit, rebound_after_exit
+
+    geometry = {row["frame_id"]: row for row in pq.read_table(analytics/"camera_geometry.parquet").to_pylist()}
+    balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
+    original = {row["frame_id"]: row for row in balls}
+    foreground = {row["frame_id"]: row for row in supplements}
+    exits, rebounds = {}, {}
+    for event in events:
+        proof = [row for row in event["evidence"] if row["kind"].startswith("outside_rim_")]
+        if not proof:
+            continue
+        if event["event_type"] == "REBOUND":
+            key = event["shot_event_id"]
+            if key in rebounds:
+                raise ValueError("Multiple review rebounds claimed one outside-rim exit")
+            rebounds[key] = event
+        elif event["event_type"] == "SHOT_ATTEMPT" and event["outcome"] == "MISSED":
+            if outside_exit(event, geometry, original, foreground) != proof:
+                raise ValueError("Outside-rim evidence differs from the native observations")
+            exits[event["event_id"]] = (event, proof[-1])
+        else:
+            raise ValueError("Unexpected outside-rim evidence")
+    recovered = {int(key): rows for key, rows in details["observations"].items()}
+    if (not set(recovered) <= {exit_end["frame_id"] for _, exit_end in exits.values()}
+            or not set(rebounds) <= exits.keys()
+            or report != dict(outside_exits=len(exits), rebound_candidates=len(rebounds),
+                              searched_gaps=details["searched_gaps"], recovered_centers=sum(map(len, recovered.values())))):
+        raise ValueError("Outside-rim report differs from the event ledger")
+    for exit_frame, rows in recovered.items():
+        for row in rows:
+            fid, left, right = (row[k] for k in ("frame_id", "before_frame_id", "after_frame_id"))
+            if (not exit_frame <= left < fid < right or not original[left]["accepted"] or not original[right]["accepted"]
+                    or original[fid]["raw_u"] is not None or row["timestamp_s"] != original[fid]["timestamp_s"]
+                    or not all(isfinite(row[k]) for k in ("raw_u", "raw_v", "foreground_score"))):
+                raise ValueError("Invalid rebound foreground provenance")
+    if source is not None:
+        replay, searched = recover_rebound_gaps(source, geometry, original, [end for _, end in exits.values()])
+        if replay != recovered or searched != details["searched_gaps"]:
+            raise ValueError("Rebound foreground measurements differ from the source video")
+    if exits:
+        people = defaultdict(list)
+        for row in pq.read_table(perception/"team_timeline.parquet").to_pylist():
+            people[row["frame_id"]].append(row)
+        players = {(p["frame_id"], p["temp_track_id"]): p
+                   for p in pq.read_table(analytics/"players.parquet").to_pylist()}
+        for key, (shot, end) in exits.items():
+            expected = rebound_after_exit(shot, end, balls, recovered.get(end["frame_id"], ()), people, players)
+            actual = rebounds.get(key)
+            if bool(expected) != bool(actual):
+                raise ValueError("Outside-rim rebound coverage differs from the possession replay")
+            if expected is not None:
+                if (any(actual[field] != value for field, value in expected.items() if field not in ("status", "evidence"))
+                        or [row for row in actual["evidence"] if row["kind"] != "reviewed_native_frame"] != expected["evidence"]):
+                    raise ValueError("Outside-rim rebound differs from the possession replay")
 
 
 def check(run, perception_cache=None, source_video=None, *, event_export=None):
@@ -126,7 +184,6 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
         if sum(event["player_id"] is not None for event in shooter_events) != status.get("shot_attribution", {}).get("attributed", 0):
             raise ValueError("Scoreboard player credit lacks an attribution report")
         if shooter_events or "shot_launch_recovery" in status:
-            from collections import defaultdict
             from events.shot_attribution import (DARK_ZERO_METHOD, _identity, flight_support, identity_rows,
                                                  release_support, with_recovered_launch)
 
@@ -234,6 +291,11 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
             for item in event["evidence"]:
                 if item["kind"] == "rim_foreground" and supplements.get(item["frame_id"]) != item:
                     raise ValueError("Event rim foreground evidence differs from its observation")
+    if "outside_rim_review" in status:
+        if "rim_foreground" not in status:
+            raise ValueError("Outside-rim review requires native rim foreground evidence")
+        check_outside_rim(run/"analytics", perception, source_video, events, foreground["observations"],
+                          load(event_export/"outside_rim_review.json"), status["outside_rim_review"])
     video = event_export/"annotated_tracking.mp4"
     rendered_frames = maximum_error_s = None
     if video.exists():

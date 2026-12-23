@@ -106,7 +106,8 @@ def load_perception_cache(cache, video, policy, model, end):
 def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diameter=32., render=False,
         reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False,
         camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None, rim_backfill=False,
-        shot_attribution_blue_team=None, shot_launch_recovery=False, shot_attribution_dark_zero_team=None):
+        shot_attribution_blue_team=None, shot_launch_recovery=False, shot_attribution_dark_zero_team=None,
+        outside_rim_review=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -118,6 +119,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         raise ValueError("Rim foreground recovery requires moving-camera sparse review")
     if rim_backfill and not rim_foreground:
         raise ValueError("Rim backfill requires foreground recovery")
+    if outside_rim_review and not rim_foreground:
+        raise ValueError("Outside-rim review requires rim foreground recovery")
     if camera_timeline is not None and (hoop is not None or ball_roi is not None):
         raise ValueError("Moving-camera runs require full-frame ball search and per-frame rims")
     width, height = ref["image_size"]
@@ -169,7 +172,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                            scoreboard=(video, scoreboard_profile) if scoreboard_profile is not None else None,
                            rim_backfill=rim_backfill, shot_attribution_blue_team=shot_attribution_blue_team,
                            shot_attribution_dark_zero_team=shot_attribution_dark_zero_team,
-                           shot_launch_recovery=shot_launch_recovery)
+                           shot_launch_recovery=shot_launch_recovery,
+                           outside_rim_perception=perception if outside_rim_review else None)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -223,6 +227,8 @@ if __name__ == "__main__":
                         help="look for an isolated bright jersey 0 on this dark-kit team")
     parser.add_argument("--shot-launch-recovery", action="store_true",
                         help="search native frames just before the first observed shot flight")
+    parser.add_argument("--outside-rim-review", action="store_true",
+                        help="propose misses and rebounds from observed outside-rim descents")
     args = parser.parse_args()
     print(json.dumps(run(args.video, args.landmarks, args.policy, args.out, args.end, args.hoop,
                          ball_roi=args.ball_roi, ball_diameter=args.ball_diameter, render=args.render,
@@ -233,4 +239,5 @@ if __name__ == "__main__":
                          scoreboard_profile=args.scoreboard_profile, rim_backfill=args.rim_backfill,
                          shot_attribution_blue_team=args.shot_attribution_blue_team,
                          shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
-                         shot_launch_recovery=args.shot_launch_recovery), indent=2))
+                         shot_launch_recovery=args.shot_launch_recovery,
+                         outside_rim_review=args.outside_rim_review), indent=2))

@@ -692,6 +692,14 @@ A trajectory forecast locates the search crop. Only foreground
 measurements participate in release attribution. A supported track can
 appear in the review queue while the jersey identity remains unresolved.
 
+Add `--outside-rim-review-perception $perceptionCache` to a moving-camera
+event replay with `--rim-foreground-video` to review observed descents that
+stay outside the rim. With `video_box_score.py`, use `--outside-rim-review`
+with `--rim-foreground-recovery`. The experiment searches short gaps after
+an outside descent and replays possession with frozen player and nonplayer
+boxes. A recovered rebound can carry a temporary track and team. The
+review candidates stay outside confirmed box-score totals.
+
 ```powershell
 & $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile
 & $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review --rim-foreground-video $video --scoreboard $video $compiledProfile
