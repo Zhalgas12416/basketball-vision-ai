@@ -4,6 +4,35 @@ from evaluation.event_replay import evaluate
 
 
 class EventReplayTests(unittest.TestCase):
+    def test_partial_reference_keeps_selected_events_out_of_precision(self):
+        def shot(event_id, start, end):
+            return dict(event_id=event_id, event_type="SHOT_ATTEMPT", start_frame_id=start,
+                        end_frame_id=end, status="CONFIRMED")
+
+        reference = dict(source="fixture", first_frame_id=0, last_frame_id=100,
+                         event_types=["SHOT_ATTEMPT"], coverage_intervals={"SHOT_ATTEMPT": [[10, 14], [15, 25], [75, 90]]},
+                         events=[shot("R1", 12, 16), shot("R2", 40, 43)])
+        events = [shot("E1", 13, 17), shot("E2", 75, 80), shot("E3", 39, 43),
+                  shot("E4", 46, 48), shot("E5", 73, 76)]
+        report = evaluate(events, reference)["per_type"]["SHOT_ATTEMPT"]
+        self.assertEqual(report["exhaustive_frames"], 32)
+        self.assertEqual(report["boundary_prediction_ids"], ["E5"])
+        self.assertEqual(report["confirmed"]["precision"], .5)
+        self.assertEqual(report["confirmed"]["recall"], 1.)
+        match, = report["confirmed"]["matched_events"]
+        self.assertEqual((match["start_error_frames"], match["end_error_frames"]), (1, 1))
+        selected = report["selected_outside_exhaustive"]["confirmed"]
+        self.assertEqual((selected["predicted"], selected["matched"], selected["recall"]), (2, 1, 1.))
+        self.assertIsNone(selected["precision"])
+        self.assertIsNone(selected["f1"])
+
+        with self.assertRaisesRegex(ValueError, "cannot straddle"):
+            evaluate(events, dict(reference, events=[shot("R3", 23, 27)]))
+        with self.assertRaisesRegex(ValueError, "ordered, disjoint"):
+            evaluate(events, dict(reference, coverage_intervals={"SHOT_ATTEMPT": [[10, 25], [25, 28]]}))
+        with self.assertRaisesRegex(ValueError, "complete event coverage"):
+            evaluate(events, dict(reference, box_score=dict(teams=[dict(team="A", points=0)])))
+
     def test_made_shot_reference_excludes_other_outcomes_from_scoring(self):
         made = dict(event_type="SHOT_ATTEMPT", outcome="MADE", start_frame_id=4, end_frame_id=8)
         reference = dict(source="fixture", event_types=["SHOT_ATTEMPT"], shot_outcome="MADE",

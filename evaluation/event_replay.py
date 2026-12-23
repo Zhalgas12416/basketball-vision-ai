@@ -32,25 +32,83 @@ def align(predicted, references):
     return pairs[::-1]
 
 
-def summarize(predicted, references):
+def summarize(predicted, references, *, exhaustive=True, include_boundaries=False):
     pairs = align(predicted, references)
     count = len(pairs)
-    precision = count / len(predicted) if predicted else None
+    precision = count / len(predicted) if exhaustive and predicted else None
     recall = count / len(references) if references else None
     fields = {}
     for field in ("player_id", "recipient_id", "team", "outcome", "points"):
-        reference_labeled = sum(r.get(field) is not None for r in references)
-        known = [(p, r) for p, r in pairs if r.get(field) is not None]
+        reference_labeled = sum(r.get(field) not in (None, "UNKNOWN") for r in references)
+        known = [(p, r) for p, r in pairs if r.get(field) not in (None, "UNKNOWN")]
         reported = sum(p.get(field) not in (None, "UNKNOWN") for p, _ in known)
         correct = sum(p.get(field) == r[field] for p, r in known if p.get(field) not in (None, "UNKNOWN"))
         fields[field] = dict(reference_labeled=reference_labeled, labeled=len(known), reported=reported,
                              correct=correct, coverage=reported / reference_labeled if reference_labeled else None,
                              accuracy=correct / reported if reported else None)
-    return dict(predicted=len(predicted), reference=len(references), matched=count,
-                precision=precision, recall=recall,
-                f1=2 * count / (len(predicted) + len(references)) if predicted or references else None,
-                fields=fields,
-                matched_events=[dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs])
+    report = dict(predicted=len(predicted), reference=len(references), matched=count,
+                  precision=precision, recall=recall,
+                  f1=2 * count / (len(predicted) + len(references))
+                  if exhaustive and (predicted or references) else None,
+                  fields=fields,
+                  matched_events=[dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs])
+    if include_boundaries:
+        for match, (prediction, label) in zip(report["matched_events"], pairs, strict=True):
+            for side in ("start", "end"):
+                frame = f"{side}_frame_id"
+                match[f"{side}_error_frames"] = (prediction[frame] - label[frame]
+                                                 if label.get(f"{side}_boundary_observed", True) else None)
+    return report
+
+
+def coverage_intervals(reference, kinds, first, last):
+    """Validate closed, non-overlapping intervals that were exhaustively annotated."""
+    coverage = reference["coverage_intervals"]
+    if not isinstance(coverage, dict) or set(coverage) != kinds:
+        raise ValueError("Specify exhaustive coverage intervals for every declared event type")
+    normalized = {}
+    for kind, intervals in coverage.items():
+        if not isinstance(intervals, list):
+            raise ValueError("Coverage intervals must be lists of native bounds")
+        merged = []
+        previous = first - 1
+        for interval in intervals:
+            if (not isinstance(interval, list) or len(interval) != 2 or any(type(i) is not int for i in interval)
+                    or not previous < interval[0] <= interval[1] <= last):
+                raise ValueError("Coverage intervals must be ordered, disjoint and inside the source interval")
+            if merged and interval[0] == previous+1:
+                merged[-1][1] = interval[1]
+            else:
+                merged.append(list(interval))
+            previous = interval[1]
+        normalized[kind] = merged
+    return normalized
+
+
+def scoped_summary(scoped, truth, intervals):
+    def relation(event):
+        a, b = event["start_frame_id"], event["end_frame_id"]
+        for first, last in intervals:
+            if first <= a <= b <= last:
+                return "inside"
+            if a <= last and first <= b:
+                return "boundary"
+        return "outside"
+
+    if any(relation(event) == "boundary" for event in truth):
+        raise ValueError("Reference events cannot straddle an exhaustive coverage boundary")
+    report = {}
+    for status, statuses in (("confirmed", {"CONFIRMED"}), ("including_review", {"CONFIRMED", "REVIEW"})):
+        candidates = [p for p in scoped if p["status"] in statuses]
+        report[status] = summarize([p for p in candidates if relation(p) == "inside"],
+                                   [r for r in truth if relation(r) == "inside"], include_boundaries=True)
+        report.setdefault("selected_outside_exhaustive", {})[status] = summarize(
+            [p for p in candidates if relation(p) == "outside"], [r for r in truth if relation(r) == "outside"],
+            exhaustive=False, include_boundaries=True)
+    report["boundary_prediction_ids"] = [p["event_id"] for p in scoped
+                                         if p["status"] in ("CONFIRMED", "REVIEW") and relation(p) == "boundary"]
+    report["exhaustive_frames"] = sum(last-first+1 for first, last in intervals)
+    return report
 
 
 def compare_box_score(events, reference):
@@ -88,7 +146,7 @@ def evaluate(events, reference):
     if type(first) is not int or type(last) is not int or not 0 <= first <= last:
         raise ValueError("Expected a valid annotated native interval")
     if not reference.get("source") or not reference.get("event_types"):
-        raise ValueError("State the reference source and exhaustively labeled event types")
+        raise ValueError("State the reference source and labeled event types")
     kinds = set(reference["event_types"])
     labels = reference["events"]
     if any(r["event_type"] not in kinds for r in labels):
@@ -110,14 +168,24 @@ def evaluate(events, reference):
                 raise ValueError("Expected ordered native event bounds")
     if any(not first <= r["start_frame_id"] <= r["end_frame_id"] <= last for r in labels):
         raise ValueError("Reference events must lie inside the annotated interval")
+    coverage = None
+    if "coverage_intervals" in reference:
+        coverage = coverage_intervals(reference, kinds, first, last)
+        if "box_score" in reference and any(intervals != [[first, last]] for intervals in coverage.values()):
+            raise ValueError("Box-score comparison requires complete event coverage across the entire interval")
     covered_events = events if shot_outcome is None else [
         row for row in events if row["event_type"] == "SHOT_ATTEMPT" and row.get("outcome") == shot_outcome
     ]
     report = {}
     for kind in sorted(kinds):
-        scoped = [p for p in covered_events if p["event_type"] == kind
-                  and first <= p["start_frame_id"] <= p["end_frame_id"] <= last]
+        candidates = [p for p in covered_events if p["event_type"] == kind]
+        scoped = [p for p in candidates if first <= p["start_frame_id"] <= p["end_frame_id"] <= last]
         truth = [r for r in labels if r["event_type"] == kind]
+        if coverage is not None:
+            scoped.extend(p for p in candidates if (p["start_frame_id"] < first or p["end_frame_id"] > last)
+                          and any(p["start_frame_id"] <= b and a <= p["end_frame_id"] for a,b in coverage[kind]))
+            report[kind] = scoped_summary(scoped, truth, coverage[kind])
+            continue
         report[kind] = {
             "confirmed": summarize([p for p in scoped if p["status"] == "CONFIRMED"], truth),
             "including_review": summarize([p for p in scoped if p["status"] in ("CONFIRMED", "REVIEW")], truth),
@@ -126,6 +194,8 @@ def evaluate(events, reference):
                   matching="ordered_one_to_one_native_interval_overlap", per_type=report)
     if shot_outcome is not None:
         result["shot_outcome"] = shot_outcome
+    if coverage is not None:
+        result["coverage_intervals"] = coverage
     if "box_score" in reference:
         confirmed = [e for e in covered_events if e["status"] == "CONFIRMED" and e["event_type"] in kinds]
         inside = [e for e in confirmed if first <= e["start_frame_id"] <= e["end_frame_id"] <= last]

@@ -14,6 +14,8 @@ The `v3-integration-baseline-3e48605` tag pins the experimental integration base
 
 When building an independent reference, inspect continuous source before reading the ledger. Record native frames and presentation times for positives, visibility limitations and examined intervals where no event occurred. Mark unexamined intervals unknown. Retain separate fields for attempt, outcome, shooter and value so a visible attempt can be labeled even if its outcome or identity is uncertain. Keep scoreboard readings out of the primary reference and use them as a separate discrepancy check. A source with a visible overlay can support a scoreboard-excluded replay, while a verified overlay-free source and cache are needed to test visual leakage.
 
+Use `coverage_intervals` in the event replay reference to declare exhaustive frame intervals separately for each event type. Each interval is a closed pair of native frame IDs. Explicitly labeled events outside those intervals can measure recovery of selected positives. Precision and F1 are available only for exhaustive intervals. The report exposes predictions crossing a coverage boundary and signed boundary errors on matched events.
+
 ## Specialized mechanisms
 
 | Mechanism | Classification | Scope and promotion evidence |
