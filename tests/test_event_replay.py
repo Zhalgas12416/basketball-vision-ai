@@ -90,3 +90,28 @@ class EventReplayTests(unittest.TestCase):
         result = evaluate([dict(events[0], status="CONFIRMED")], reference)["box_score"]
         self.assertEqual(result["players"][0]["absolute_error"], 0)
         self.assertEqual(result["teams"][0]["credited"], 3)
+
+    def test_scoped_totals_require_coverage_and_ignore_other_windows(self):
+        shot = dict(event_type="SHOT_ATTEMPT", status="CONFIRMED", team="B", player_id="B#5",
+                    outcome="MADE", points=3, start_frame_id=12, end_frame_id=14)
+        turnover = dict(event_type="TURNOVER", status="CONFIRMED", team="B", player_id="B#5",
+                        recipient_id="A#2", recipient_team="A", credit_steal=True,
+                        review_source="manual", start_frame_id=32, end_frame_id=33)
+        reference = dict(source="fixture", event_types=["SHOT_ATTEMPT", "TURNOVER"],
+                         first_frame_id=0, last_frame_id=100, events=[],
+                         coverage_intervals={"SHOT_ATTEMPT": [[10, 20]], "TURNOVER": [[30, 40]]},
+                         scoped_box_score=dict(teams=[dict(team="B", points=3, turnovers=1),
+                                                      dict(team="A", steals=1)],
+                                               players=[dict(team="B", player_id="B#5", points=3,
+                                                             turnovers=1, free_throws_attempted=0)]))
+        events = [dict(shot, event_id="E1"), dict(turnover, event_id="E2"),
+                  dict(shot, event_id="E3", start_frame_id=35, end_frame_id=37),
+                  dict(shot, event_id="E4", start_frame_id=19, end_frame_id=23),
+                  dict(shot, event_id="E5", status="REVIEW")]
+        report = evaluate(events, reference)["scoped_box_score"]
+        self.assertEqual(report["included_event_ids"], ["E1", "E2"])
+        self.assertEqual(report["excluded_boundary_event_ids"], ["E4"])
+        self.assertEqual([row["credited"] for row in report["teams"]], [3, 1, 1])
+        self.assertEqual([row["credited"] for row in report["players"]], [3, 1, None])
+        with self.assertRaisesRegex(ValueError, "contributing event type"):
+            evaluate(events, dict(reference, coverage_intervals={"SHOT_ATTEMPT": [[10, 20]], "TURNOVER": []}))

@@ -18,6 +18,8 @@ Set `--require-autonomous` on `evaluation.verify_video_run` for autonomous bench
 
 Use `coverage_intervals` in the event replay reference to declare exhaustive frame intervals separately for each event type. Each interval is a closed pair of native frame IDs. Explicitly labeled events outside those intervals can measure recovery of selected positives. Precision and F1 are available only for exhaustive intervals. The report exposes predictions crossing a coverage boundary and signed boundary errors on matched events.
 
+Supply `scoped_box_score` with independently counted `teams` and `players` totals for those same event-specific windows. Each statistic requires coverage of its contributing event type. The report identifies included confirmed events and excluded boundary events, and preserves unavailable statistics. Use `box_score` for whole-interval totals.
+
 ## Specialized mechanisms
 
 | Mechanism | Classification | Scope and promotion evidence |

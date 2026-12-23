@@ -7,6 +7,21 @@ from pathlib import Path
 from basketball_run import BOX_FIELDS, CONTEXT_FIELDS, SHOT_FIELDS, box_scores
 
 
+STAT_EVENT_TYPES = {
+    **{stat: "SHOT_ATTEMPT" for stat in (
+        "shot_attempts", "made", "missed", "points", "makes_without_point_value", *SHOT_FIELDS
+    )},
+    "passes": "PASS",
+    "passes_received": "PASS",
+    "assists": "ASSIST",
+    "offensive_rebounds": "REBOUND",
+    "defensive_rebounds": "REBOUND",
+    "turnovers": "TURNOVER",
+    "steals": "TURNOVER",
+    "blocks": "SHOT_ATTEMPT",
+}
+
+
 def align(predicted, references):
     """Maximum ordered one-to-one overlap, preferring smaller endpoint error."""
     predicted = sorted(predicted, key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
@@ -85,15 +100,19 @@ def coverage_intervals(reference, kinds, first, last):
     return normalized
 
 
+def coverage_relation(event, intervals):
+    start, end = event["start_frame_id"], event["end_frame_id"]
+    for first, last in intervals:
+        if first <= start <= end <= last:
+            return "inside"
+        if start <= last and first <= end:
+            return "boundary"
+    return "outside"
+
+
 def scoped_summary(scoped, truth, intervals):
     def relation(event):
-        a, b = event["start_frame_id"], event["end_frame_id"]
-        for first, last in intervals:
-            if first <= a <= b <= last:
-                return "inside"
-            if a <= last and first <= b:
-                return "boundary"
-        return "outside"
+        return coverage_relation(event, intervals)
 
     if any(relation(event) == "boundary" for event in truth):
         raise ValueError("Reference events cannot straddle an exhaustive coverage boundary")
@@ -141,6 +160,24 @@ def compare_box_score(events, reference):
     return report
 
 
+def compare_scoped_box_score(events, reference, coverage):
+    stats = {stat for group in ("teams", "players") for row in reference.get(group, [])
+             for stat in row if stat not in ("team", "player_id")}
+    if any(stat not in STAT_EVENT_TYPES or not coverage.get(STAT_EVENT_TYPES[stat]) for stat in stats):
+        raise ValueError("Each scoped statistic requires exhaustive coverage of its contributing event type")
+    kinds = {STAT_EVENT_TYPES[stat] for stat in stats}
+    eligible = [event for event in events if event["status"] == "CONFIRMED" and event["event_type"] in kinds]
+    inside, boundary = [], []
+    for event in eligible:
+        relation = coverage_relation(event, coverage[event["event_type"]])
+        if relation == "inside":
+            inside.append(event)
+        elif relation == "boundary":
+            boundary.append(event["event_id"])
+    return dict(included_event_ids=[event["event_id"] for event in inside],
+                excluded_boundary_event_ids=boundary, **compare_box_score(inside, reference))
+
+
 def evaluate(events, reference):
     first, last = reference["first_frame_id"], reference["last_frame_id"]
     if type(first) is not int or type(last) is not int or not 0 <= first <= last:
@@ -173,6 +210,8 @@ def evaluate(events, reference):
         coverage = coverage_intervals(reference, kinds, first, last)
         if "box_score" in reference and any(intervals != [[first, last]] for intervals in coverage.values()):
             raise ValueError("Box-score comparison requires complete event coverage across the entire interval")
+    if "scoped_box_score" in reference and (coverage is None or shot_outcome is not None):
+        raise ValueError("Scoped box-score comparison requires event-type coverage without an outcome filter")
     covered_events = events if shot_outcome is None else [
         row for row in events if row["event_type"] == "SHOT_ATTEMPT" and row.get("outcome") == shot_outcome
     ]
@@ -203,6 +242,8 @@ def evaluate(events, reference):
                     and (e["start_frame_id"] < first or e["end_frame_id"] > last)]
         result["box_score"] = dict(excluded_boundary_event_ids=boundary,
                                    **compare_box_score(inside, reference["box_score"]))
+    if "scoped_box_score" in reference:
+        result["scoped_box_score"] = compare_scoped_box_score(events, reference["scoped_box_score"], coverage)
     return result
 
 
