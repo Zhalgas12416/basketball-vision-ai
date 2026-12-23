@@ -678,6 +678,13 @@ and credits the player only when an observed release is tied to a single
 track with consistent identity evidence. The event keeps the native
 release and jersey frames. Its team credit is preserved when the shooter
 remains in review.
+
+Add `--shot-attribution-dark-zero-team A` or `B` for a dark kit with bright
+jersey print. This option reads only an isolated zero. It can use later
+native crops from the same uninterrupted release track and requires
+agreement across multiple frames. The event verifier can reproduce the
+stored glyph measurements from the source video.
+
 Add `--shot-launch-recovery` with moving-camera geometry to search empty
 frames up to 0.55 seconds before the first observed flight of a confirmed
 shot, or inside a short gap bracketed by observations around the apex.

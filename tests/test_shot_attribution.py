@@ -1,9 +1,32 @@
 import unittest
 
-from events.shot_attribution import _identity, flight_support, release_support
+import numpy as np
+
+from events.shot_attribution import _identity, flight_support, identity_rows, release_support
+from identification.bright_jersey import read_bright_zero
 
 
 class ShotAttributionTests(unittest.TestCase):
+    def test_dark_reader_abstains_if_zero_is_open_or_has_a_neighboring_digit(self):
+        crop = np.zeros((150, 90), dtype=np.uint8)
+        crop[38:62, 43:56] = 240
+        crop[41:59, 46:53] = 25
+        self.assertIsNotNone(read_bright_zero(crop))
+
+        open_ring = crop.copy()
+        open_ring[46:52, 53:56] = 25
+        self.assertIsNone(read_bright_zero(open_ring))
+        crop[38:62, 35:40] = 240
+        self.assertIsNone(read_bright_zero(crop))
+
+    def test_dark_jersey_window_cannot_cross_a_team_change_or_track_gap(self):
+        rows = [dict(timestamp_s=10 + i/10, team="A", segment=1) for i in range(31)]
+        self.assertEqual(identity_rows(rows, rows[0], dark_zero=True), rows)
+        self.assertNotIn(rows[-1], identity_rows(rows, rows[0]))
+        crossed = [*rows[:20], dict(rows[20], team="B"), *rows[21:]]
+        self.assertEqual(identity_rows(crossed, rows[0], dark_zero=True), rows[:20])
+        self.assertEqual(identity_rows(rows[:20] + rows[21:], rows[0], dark_zero=True), rows[:20])
+
     def test_release_requires_one_consistent_track_with_three_observations(self):
         event = dict(team="B", timestamp_s=2.)
         balls = [dict(frame_id=i, timestamp_s=1+i*.05, accepted=True, raw_u=100., raw_v=v)

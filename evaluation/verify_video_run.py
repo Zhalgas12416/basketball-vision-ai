@@ -127,13 +127,16 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
             raise ValueError("Scoreboard player credit lacks an attribution report")
         if shooter_events or "shot_launch_recovery" in status:
             from collections import defaultdict
-            from events.shot_attribution import _identity, flight_support, release_support, with_recovered_launch
+            from events.shot_attribution import (DARK_ZERO_METHOD, _identity, flight_support, identity_rows,
+                                                 release_support, with_recovered_launch)
 
             balls = pq.read_table(run/"analytics/ball_trajectory.parquet").to_pylist()
             players = pq.read_table(run/"analytics/players.parquet").to_pylist()
             by_frame = defaultdict(dict)
+            by_track = defaultdict(list)
             for player in players:
                 by_frame[player["frame_id"]][player["temp_track_id"]] = player
+                by_track[player["temp_track_id"]].append(player)
             recovered = {}
             if "shot_launch_recovery" in status:
                 recovered = load(event_export/"shot_launch_recovery.json")
@@ -149,6 +152,7 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                                    or not all(isfinite(row[field]) for field in ("raw_u", "raw_v", "foreground_score"))
                                    for row in measurements)):
                         raise ValueError("Invalid launch observations on the native shot timeline")
+            dark_crops = defaultdict(list)
             for event in shooter_events:
                 observations = recovered.get(str(event["start_frame_id"]), ())
                 shot_balls = with_recovered_launch(balls, observations)
@@ -169,15 +173,37 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                     raise ValueError("Credited shooter lacks observed flight between release and rim")
                 if event["player_id"] is None:
                     continue
-                segment = shooter["segment"]
-                local_track = [p for p in players if p["temp_track_id"] == track and p["segment"] == segment
-                               and p["team"] == event["team"] and abs(p["timestamp_s"]-center["timestamp_s"]) <= 1.6]
                 votes = [row for row in event["evidence"] if row["kind"] == "shooter_jersey"]
+                dark = any(row.get("method") == DARK_ZERO_METHOD for row in votes)
+                local_track = identity_rows(by_track[track], shooter, dark_zero=dark)
                 allowed = {row["frame_id"] for row in local_track}
                 if (len({row["frame_id"] for row in votes}) != len(votes)
                         or any(row["frame_id"] not in allowed for row in votes)
                         or _identity(local_track, votes, event["team"]) != event["player_id"]):
                     raise ValueError("Credited shooter lacks consistent track identity evidence")
+                if dark:
+                    for vote in votes:
+                        if (vote.get("method") != DARK_ZERO_METHOD or vote["digit"] != "0"
+                                or vote["frame_id"] % 3 or not isinstance(vote.get("glyph"), list)
+                                or len(vote["glyph"]) != 6):
+                            raise ValueError("Invalid bright zero evidence")
+                        dark_crops[vote["frame_id"]].append((track, vote["glyph"]))
+            if dark_crops and source_video is not None:
+                import numpy as np
+                from adapters.video import iter_frames
+                from identification.bright_jersey import read_bright_zero
+
+                start, end = native[min(dark_crops)], native[max(dark_crops)]
+                pending = set(dark_crops)
+                for frame in iter_frames(source_video, start, end + 1e-7, frame_ids=dark_crops):
+                    pending.remove(frame.frame_id)
+                    for track, glyph in dark_crops[frame.frame_id]:
+                        row = by_frame[frame.frame_id][track]
+                        box = tuple(round(row[field]) for field in ("x1", "y1", "x2", "y2"))
+                        if read_bright_zero(np.asarray(frame.image.crop(box).convert("L"))) != glyph:
+                            raise ValueError("Bright zero evidence differs from the native crop")
+                if pending:
+                    raise ValueError("Source does not cover the bright zero evidence")
     if "rim_foreground" in status:
         foreground = load(event_export/"rim_foreground.json")
         if {key: len(value) for key, value in foreground.items()} != status["rim_foreground"]:

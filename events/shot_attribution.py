@@ -8,6 +8,9 @@ import numpy as np
 
 from adapters.video import iter_frames
 from identification.blue_jersey import read_single_blue_digit
+from identification.bright_jersey import read_bright_zero
+
+DARK_ZERO_METHOD = "isolated_bright_zero"
 
 
 def _proximity(ball, player):
@@ -100,7 +103,7 @@ def _shot_launch(event, balls, players, *, sustained=False):
     shooter = players[release[1]["frame_id"]][track]
     flight = flight_support(event, balls, release, shooter["y2"]-shooter["y1"])
     if flight:
-        return track, release, flight, shooter["segment"]
+        return track, release, flight
     return None
 
 
@@ -110,7 +113,29 @@ def with_recovered_launch(balls, observations):
     return [recovered.get(ball["frame_id"], ball) for ball in balls]
 
 
-def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, launch_camera=None):
+def identity_rows(track_rows, shooter, *, dark_zero=False):
+    """Allow later reads only while the dark-kit release track remains continuous."""
+    center = shooter["timestamp_s"]
+    local = [row for row in track_rows if row["team"] == shooter["team"]
+             and row["segment"] == shooter["segment"] and -1.6 <= row["timestamp_s"]-center <= 1.6]
+    if not dark_zero:
+        return local
+    before = [row for row in local if row["timestamp_s"] < center]
+    after = []
+    previous = center
+    for row in track_rows:
+        time = row["timestamp_s"]
+        if time < center:
+            continue
+        if (time-center > 3.2 or time-previous > .15 or row["team"] != shooter["team"]
+                or row["segment"] != shooter["segment"]):
+            break
+        after.append(row)
+        previous = time
+    return before + after
+
+
+def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, launch_camera=None, dark_zero_team=None):
     """Use targeted source crops without changing the persistent identity timeline."""
     by_frame, by_track = defaultdict(dict), defaultdict(list)
     for player in players:
@@ -143,12 +168,14 @@ def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, laun
         launch = launches[key]
         if launch is None:
             continue
-        track, release, flight, segment = launch
-        rows = [row for row in by_track[track] if row["segment"] == segment and row["team"] == event["team"]
-                and abs(row["timestamp_s"]-release[1]["timestamp_s"]) <= 1.6]
-        requests.append((event, track, release, flight, rows))
-        if event["team"] == blue_team:
-            for row in rows:
+        track, release, flight = launch
+        shooter = by_frame[release[1]["frame_id"]][track]
+        rows = identity_rows(by_track[track], shooter)
+        dark = event["team"] == dark_zero_team
+        crop_rows = identity_rows(by_track[track], shooter, dark_zero=True) if dark else rows
+        requests.append((event, track, release, flight, rows, crop_rows))
+        if dark or event["team"] == blue_team:
+            for row in crop_rows:
                 if row["frame_id"] % 3 == 0:
                     targets[row["frame_id"]][track] = row
     votes = {}
@@ -162,7 +189,15 @@ def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, laun
                 if abs(frame.timestamp_s-row["timestamp_s"]) > 1e-6:
                     raise ValueError("Shooter crop does not match the native track")
                 box = tuple(round(row[k]) for k in ("x1", "y1", "x2", "y2"))
-                result = read_single_blue_digit(np.asarray(frame.image.crop(box)))
+                crop = frame.image.crop(box)
+                if row["team"] == dark_zero_team:
+                    glyph = read_bright_zero(np.asarray(crop.convert("L")))
+                    if glyph is not None:
+                        votes[frame.frame_id, track] = dict(
+                            kind="shooter_jersey", digit="0", method=DARK_ZERO_METHOD, glyph=glyph,
+                            frame_id=frame.frame_id, timestamp_s=frame.timestamp_s)
+                    continue
+                result = read_single_blue_digit(np.asarray(crop))
                 if result is not None:
                     digit, score, margin = result
                     votes[frame.frame_id, track] = dict(kind="shooter_jersey", digit=digit, score=score, margin=margin,
@@ -170,8 +205,10 @@ def attribute_scoreboard_shots(events, balls, players, video, blue_team, *, laun
         if seen != targets.keys():
             raise ValueError("Source does not cover all shooter crop requests")
     credited = 0
-    for event, track, release, flight, rows in requests:
-        reads = [votes[row["frame_id"], track] for row in rows if (row["frame_id"], track) in votes]
+    for event, track, release, flight, rows, crop_rows in requests:
+        reads = [votes[row["frame_id"], track] for row in crop_rows if (row["frame_id"], track) in votes]
+        if reads:
+            rows = crop_rows
         identity = _identity(rows, reads, event["team"])
         conflict = identity is not None and any(
             p["temp_track_id"] != track and p["persistent_id"] is not None

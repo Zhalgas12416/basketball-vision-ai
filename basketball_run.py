@@ -407,6 +407,7 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
         camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None,
+        shot_attribution_dark_zero_team=None,
         shot_launch_recovery=False):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
@@ -420,9 +421,11 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Rim backfill requires foreground recovery")
     if scoreboard is not None and oracle is not None:
         raise ValueError("Scoreboard corroboration requires automatic shot evidence")
-    if shot_attribution_blue_team is not None and (scoreboard is None or shot_attribution_blue_team not in ("A", "B")):
-        raise ValueError("Shot attribution requires a scoreboard and a configured blue-print jersey team")
-    if shot_launch_recovery and (camera is None or shot_attribution_blue_team is None):
+    jersey_teams = [team for team in (shot_attribution_blue_team, shot_attribution_dark_zero_team) if team is not None]
+    if jersey_teams and (scoreboard is None or any(team not in ("A", "B") for team in jersey_teams)
+                         or len(set(jersey_teams)) != len(jersey_teams)):
+        raise ValueError("Shot attribution requires a scoreboard and distinct configured jersey teams")
+    if shot_launch_recovery and (camera is None or not jersey_teams):
         raise ValueError("Shot launch recovery requires moving-camera geometry and shot attribution")
     if camera is not None:
         if hoop is not None:
@@ -471,11 +474,12 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         score_video, profile = scoreboard
         scoreboard_export = read_scoreboard(score_video, observed, json.loads(profile.read_text(encoding="utf-8-sig")))
         corroborate_shots(events, scoreboard_export["updates"])
-        if shot_attribution_blue_team is not None:
+        if jersey_teams:
             from events.shot_attribution import attribute_scoreboard_shots
 
             shot_attribution, recovered_launches = attribute_scoreboard_shots(
                 events, balls, players, score_video, shot_attribution_blue_team,
+                dark_zero_team=shot_attribution_dark_zero_team,
                 launch_camera=camera[0] if shot_launch_recovery else None)
     events.extend(review_rebounds(evidence, events))
     events.sort(key=lambda e: (e["start_frame_id"], e["end_frame_id"]))
@@ -581,6 +585,8 @@ if __name__ == "__main__":
                         help="opt in to corroborating shot candidates with a configured scoreboard")
     parser.add_argument("--shot-attribution-blue-team", choices=("A", "B"),
                         help="use release and jersey evidence when this team wears light jerseys with blue digits")
+    parser.add_argument("--shot-attribution-dark-zero-team", choices=("A", "B"),
+                        help="look for an isolated bright jersey 0 on this dark-kit team")
     parser.add_argument("--shot-launch-recovery", action="store_true",
                         help="search native frames just before the first observed shot flight")
     args = parser.parse_args()
@@ -607,4 +613,5 @@ if __name__ == "__main__":
                          sparse_rim_review=args.sparse_rim_review, camera=camera,
                          rim_foreground_video=args.rim_foreground_video, scoreboard=args.scoreboard,
                          rim_backfill=args.rim_backfill, shot_attribution_blue_team=args.shot_attribution_blue_team,
+                         shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
                          shot_launch_recovery=args.shot_launch_recovery), indent=2))
