@@ -121,7 +121,20 @@ def check_outside_rim(analytics, perception, source, events, supplements, detail
             raise ValueError("Outside-rim rebound differs from the possession replay")
 
 
-def check(run, perception_cache=None, source_video=None, *, event_export=None):
+def check_autonomous_export(event_export, status, events):
+    """Check exported provenance without making a claim about the source pixels."""
+    if ("scoreboard" in status or (event_export/"scoreboard.json").exists()):
+        raise ValueError("Autonomous validation requires an export without scoreboard inputs")
+    if status.get("input_mode") != "automatic" or status.get("reviewed_events") != 0:
+        raise ValueError("Autonomous validation requires an automatic summary with zero reviewed events")
+    for event in events:
+        assisted = any(row["kind"].startswith(("scoreboard", "reviewed_", "oracle_"))
+                       or row["kind"] == "matching_annotated_outcome" for row in event["evidence"])
+        if event.get("input_mode") != "automatic" or "review_source" in event or assisted:
+            raise ValueError(f"Event {event['event_id']} contains assisted or oracle provenance")
+
+
+def check(run, perception_cache=None, source_video=None, *, event_export=None, require_autonomous=False):
     def load(path):
         return json.loads(path.read_text(encoding="utf-8"))
 
@@ -188,6 +201,8 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
         raise ValueError("Review queue differs from the event ledger")
     status_path = event_export/"summary.json"
     status = load(status_path) if status_path.exists() else {}
+    if require_autonomous:
+        check_autonomous_export(event_export, status, events)
     if "by_event_input_mode" in status and status["by_event_input_mode"] != review_provenance(events, scores):
         raise ValueError("Event provenance totals differ from the event ledger")
     if "scoreboard" in status:
@@ -379,10 +394,13 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
                     raise ValueError(f"Annotated playback timestamp differs at native frame {row['frame_id']}")
                 maximum_error_s = max(maximum_error_s, error)
                 rendered_frames += 1
-    return dict(source_video_verified=source_video is not None, native_frames=len(native), rendered_frames=rendered_frames,
-                maximum_playback_timestamp_error_s=maximum_error_s,
-                duration_s=timing[-1]["timestamp_s"] - timing[0]["timestamp_s"],
-                event_status=dict(Counter(e["status"] for e in events)), box_score_matches_events=True)
+    result = dict(source_video_verified=source_video is not None, native_frames=len(native), rendered_frames=rendered_frames,
+                  maximum_playback_timestamp_error_s=maximum_error_s,
+                  duration_s=timing[-1]["timestamp_s"] - timing[0]["timestamp_s"],
+                  event_status=dict(Counter(e["status"] for e in events)), box_score_matches_events=True)
+    if require_autonomous:
+        result["autonomous_event_provenance_verified"] = True
+    return result
 
 
 if __name__ == "__main__":
@@ -391,5 +409,8 @@ if __name__ == "__main__":
     parser.add_argument("--perception-cache", type=Path)
     parser.add_argument("--event-export", type=Path, help="verify a separate replay of the run's saved analytics")
     parser.add_argument("--video", type=Path, help="verify coverage against the original local recording")
+    parser.add_argument("--require-autonomous", action="store_true",
+                        help="require event provenance without scoreboard, review or oracle inputs")
     args = parser.parse_args()
-    print(json.dumps(check(args.run, args.perception_cache, args.video, event_export=args.event_export), indent=2))
+    print(json.dumps(check(args.run, args.perception_cache, args.video, event_export=args.event_export,
+                           require_autonomous=args.require_autonomous), indent=2))
