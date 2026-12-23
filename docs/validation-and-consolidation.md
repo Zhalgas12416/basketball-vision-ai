@@ -39,3 +39,9 @@ Maintain these strategies as opt-in until evaluation supports promotion. Keep cu
 - Final numerical reliability targets require an exhaustive independent baseline. Keep the initial made-shot subset, selected transfer plays and assisted runs available as diagnostics. Exclude them from estimates of complete event accuracy.
 
 Use separate focused branches for validation, appearance policy, recovery orchestration and event logic. Introduce one change at a time against the frozen validation protocol, then use fresh recordings for generalization claims.
+
+## Event failure isolation
+
+For a source-verified missed attempt, replay the native interval on the frozen camera, player and ball data. Inspect both raw detector proposals and accepted observations. Mark any supplemental ball centers directly in the source and keep them in an oracle copy. Compare the unchanged rules on the frozen input, source centers on empty frames, source centers on rejected frames and the combined centers. If the source supports a release actor, supply that field separately and compare again. Keep any copied camera registration in a separate continuity diagnostic. Compare each provisional outcome with the visible ball exit, preserving uncertainty about deflections, the net and post-contact possession.
+
+The frozen autonomous shot path emits hypotheses for review. Confirmed shot credits require a distinct evidence source in the current implementation. Record the absence of an autonomous confirmation rule separately from failures to detect an attempt. Measure contextual statistics the same way by separating event detection, player attribution and eligibility for statistical credit.
