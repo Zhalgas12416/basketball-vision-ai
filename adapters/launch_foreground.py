@@ -13,6 +13,19 @@ def _project(matrix, point):
     return p[:2]/p[2]
 
 
+def _fit(observed, matrices):
+    first = observed[0]
+    times = np.asarray([row["timestamp_s"]-first["timestamp_s"] for row in observed])
+    points = np.asarray([_project(matrices[row["frame_id"]], (row["raw_u"], row["raw_v"])) for row in observed])
+    x = np.polynomial.polynomial.polyfit(times, points[:,0], 1)
+    y = np.polynomial.polynomial.polyfit(times, points[:,1], 2)
+    fit = np.column_stack((np.polynomial.polynomial.polyval(times,x), np.polynomial.polynomial.polyval(times,y)))
+    errors = np.linalg.norm(points-fit, axis=1)
+    if y[2] <= 0 or np.median(errors) > 12 or max(errors) > 22:
+        return None
+    return first, x, y
+
+
 def _forecast(shot, balls, geometry, matrices):
     end = shot["timestamp_s"]
     observed = [row for row in balls if row["accepted"] and end-1.6 <= row["timestamp_s"] < end
@@ -25,16 +38,36 @@ def _forecast(shot, balls, geometry, matrices):
     observed = observed[split:]
     if len(observed) < 5:
         return None
-    first = observed[0]
-    times = np.asarray([row["timestamp_s"]-first["timestamp_s"] for row in observed])
-    points = np.asarray([_project(matrices[row["frame_id"]], (row["raw_u"], row["raw_v"])) for row in observed])
-    x = np.polynomial.polynomial.polyfit(times, points[:,0], 1)
-    y = np.polynomial.polynomial.polyfit(times, points[:,1], 2)
-    fit = np.column_stack((np.polynomial.polynomial.polyval(times,x), np.polynomial.polynomial.polyval(times,y)))
-    errors = np.linalg.norm(points-fit, axis=1)
-    if y[2] <= 0 or np.median(errors) > 12 or max(errors) > 22:
+    return _fit(observed, matrices)
+
+
+def _interior_forecast(shot, balls, geometry, matrices):
+    """Request a short apex occlusion only when measured flight brackets it."""
+    above = next((row for row in shot["evidence"] if row["kind"] == "last_observed_above_rim"), None)
+    if above is None:
         return None
-    return first, x, y
+    observed = [row for row in balls if row["accepted"] and row["frame_id"] in matrices
+                and shot["timestamp_s"]-1.6 <= row["timestamp_s"] <= above["timestamp_s"]]
+    for i, (before, after) in enumerate(zip(observed, observed[1:])):
+        start, end = before["timestamp_s"], after["timestamp_s"]
+        if not .45 < end-start <= .66:
+            continue
+        anchor = geometry[before["frame_id"]]["anchor_id"]
+        left = [row for row in observed[:i+1] if start-row["timestamp_s"] <= .22
+                and geometry[row["frame_id"]]["anchor_id"] == anchor]
+        right = [row for row in observed[i+1:] if row["timestamp_s"]-end <= .14
+                 and geometry[row["frame_id"]]["anchor_id"] == anchor]
+        if len(left) < 3 or len(right) < 3 or any(
+                row["raw_u"] is not None or geometry[row["frame_id"]]["anchor_id"] != anchor
+                for row in balls if start < row["timestamp_s"] < end):
+            continue
+        forecast = _fit([*left, *right], matrices)
+        if forecast is not None:
+            origin, _, y = forecast
+            apex = origin["timestamp_s"] - y[1]/(2*y[2])
+            if start < apex < end:
+                return forecast, (start, end)
+    return None
 
 
 def _detection(image, background):
@@ -60,16 +93,24 @@ def recover_launches(video, camera, balls, shots, *, budget=12):
         if len(settings) >= budget:
             break
         forecast = _forecast(shot, balls, geometry, matrices)
-        if forecast is None:
+        interior = _interior_forecast(shot, balls, geometry, matrices)
+        windows = []
+        if forecast is not None:
+            end = forecast[0]["timestamp_s"]
+            windows.append((forecast, (end-.55, end)))
+        if interior is not None:
+            windows.append(interior)
+        if not windows:
             continue
-        first, x, y = forecast
-        time = first["timestamp_s"]
-        anchor = geometry[first["frame_id"]]["anchor_id"]
+        anchor = geometry[windows[0][0][0]["frame_id"]]["anchor_id"]
         search = {}
-        for fid,row in geometry.items():
-            dt = row["timestamp_s"]-time
-            if -.55 <= dt < 0 and fid in matrices and row["anchor_id"] == anchor and original[fid]["raw_u"] is None:
-                search[fid] = [np.polynomial.polynomial.polyval(dt, params) for params in (x,y)]
+        for (first, x, y), (start, end) in windows:
+            for fid,row in geometry.items():
+                time = row["timestamp_s"]
+                if start <= time < end and fid in matrices and row["anchor_id"] == anchor and original[fid]["raw_u"] is None:
+                    dt = time-first["timestamp_s"]
+                    search[fid] = [np.polynomial.polynomial.polyval(dt, params) for params in (x,y)]
+        search = dict(sorted(search.items()))
         if not search:
             continue
         points = np.asarray(list(search.values()))
