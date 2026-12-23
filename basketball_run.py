@@ -411,7 +411,7 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
         camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None,
         shot_attribution_dark_zero_team=None,
-        shot_launch_recovery=False, outside_rim_perception=None):
+        shot_launch_recovery=False, outside_rim_perception=None, rebound_attribution_blue_team=None):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -424,6 +424,9 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Rim backfill requires foreground recovery")
     if outside_rim_perception is not None and (camera is None or rim_foreground_video is None):
         raise ValueError("Outside-rim review requires moving-camera foreground recovery")
+    if rebound_attribution_blue_team is not None and (outside_rim_perception is None
+                                                       or rebound_attribution_blue_team not in ("A", "B")):
+        raise ValueError("Rebound jersey attribution requires outside-rim review and a configured blue-print team")
     if scoreboard is not None and oracle is not None:
         raise ValueError("Scoreboard corroboration requires automatic shot evidence")
     jersey_teams = [team for team in (shot_attribution_blue_team, shot_attribution_dark_zero_team) if team is not None]
@@ -529,6 +532,15 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
             raise ValueError("Outside-rim review roles differ from the analytics policy")
         rebounds, outside_summary, outside_details = propose_rim_exits(
             rim_foreground_video, events, camera[0], balls, players, roles, foreground["observations"])
+        if rebound_attribution_blue_team is not None:
+            from events.rebound_identity import attribute_rebound_jerseys
+
+            unresolved = [rebound for rebound in rebounds if rebound["player_id"] is None]
+            sampled = attribute_rebound_jerseys(rim_foreground_video, unresolved, players,
+                                                 rebound_attribution_blue_team)
+            outside_details["rebound_blue_team"] = rebound_attribution_blue_team
+            outside_summary["rebound_jersey_sampled_crops"] = sampled
+            outside_summary["rebound_jersey_attributed"] = sum(r["player_id"] is not None for r in unresolved)
         for index, event in enumerate(rebounds, len(events)+1):
             event.update(event_id=f"E{index:04d}", input_mode="automatic", clip_id=observed[0]["clip_id"],
                          shot_event_id=shots[event["shot_start_frame_id"]])
@@ -620,6 +632,8 @@ if __name__ == "__main__":
                         help="search native frames just before the first observed shot flight")
     parser.add_argument("--outside-rim-review-perception", type=Path,
                         help="propose misses and rebounds with the frozen role perception cache")
+    parser.add_argument("--rebound-attribution-blue-team", choices=("A", "B"),
+                        help="read jerseys on continuous rebound tracks for the light kit with blue digits")
     args = parser.parse_args()
     if args.scoreboard and not args.moving_camera:
         parser.error("scoreboard replay requires saved moving-camera geometry to verify the source")
@@ -650,4 +664,5 @@ if __name__ == "__main__":
                          rim_backfill=args.rim_backfill, shot_attribution_blue_team=args.shot_attribution_blue_team,
                          shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
                          shot_launch_recovery=args.shot_launch_recovery,
-                         outside_rim_perception=args.outside_rim_review_perception), indent=2))
+                         outside_rim_perception=args.outside_rim_review_perception,
+                         rebound_attribution_blue_team=args.rebound_attribution_blue_team), indent=2))

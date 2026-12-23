@@ -52,10 +52,10 @@ def check_outside_rim(analytics, perception, source, events, supplements, detail
         else:
             raise ValueError("Unexpected outside-rim evidence")
     recovered = {int(key): rows for key, rows in details["observations"].items()}
+    expected_report = dict(outside_exits=len(exits), rebound_candidates=len(rebounds),
+                           searched_gaps=details["searched_gaps"], recovered_centers=sum(map(len, recovered.values())))
     if (not set(recovered) <= {exit_end["frame_id"] for _, exit_end in exits.values()}
-            or not set(rebounds) <= exits.keys()
-            or report != dict(outside_exits=len(exits), rebound_candidates=len(rebounds),
-                              searched_gaps=details["searched_gaps"], recovered_centers=sum(map(len, recovered.values())))):
+            or not set(rebounds) <= exits.keys()):
         raise ValueError("Outside-rim report differs from the event ledger")
     for exit_frame, rows in recovered.items():
         for row in rows:
@@ -68,21 +68,57 @@ def check_outside_rim(analytics, perception, source, events, supplements, detail
         replay, searched = recover_rebound_gaps(source, geometry, original, [end for _, end in exits.values()])
         if replay != recovered or searched != details["searched_gaps"]:
             raise ValueError("Rebound foreground measurements differ from the source video")
+    paired, players = [], []
     if exits:
         people = defaultdict(list)
         for row in pq.read_table(perception/"team_timeline.parquet").to_pylist():
             people[row["frame_id"]].append(row)
-        players = {(p["frame_id"], p["temp_track_id"]): p
-                   for p in pq.read_table(analytics/"players.parquet").to_pylist()}
+        players = pq.read_table(analytics/"players.parquet").to_pylist()
+        by_key = {(p["frame_id"], p["temp_track_id"]): p for p in players}
         for key, (shot, end) in exits.items():
-            expected = rebound_after_exit(shot, end, balls, recovered.get(end["frame_id"], ()), people, players)
+            expected = rebound_after_exit(shot, end, balls, recovered.get(end["frame_id"], ()), people, by_key)
             actual = rebounds.get(key)
             if bool(expected) != bool(actual):
                 raise ValueError("Outside-rim rebound coverage differs from the possession replay")
             if expected is not None:
-                if (any(actual[field] != value for field, value in expected.items() if field not in ("status", "evidence"))
-                        or [row for row in actual["evidence"] if row["kind"] != "reviewed_native_frame"] != expected["evidence"]):
-                    raise ValueError("Outside-rim rebound differs from the possession replay")
+                paired.append((expected, actual))
+
+    blue_team = details.get("rebound_blue_team")
+    if blue_team is not None:
+        from events.rebound_identity import attribute_rebound_jerseys, rebound_identity, rebound_identity_window
+
+        if blue_team not in ("A", "B"):
+            raise ValueError("Invalid rebound jersey team")
+        unresolved = [(expected, actual) for expected, actual in paired if expected["player_id"] is None]
+        if source is not None:
+            sampled = attribute_rebound_jerseys(source, [expected for expected, _ in unresolved], players, blue_team)
+        else:
+            by_track, by_frame = defaultdict(list), defaultdict(list)
+            for player in players:
+                by_track[player["temp_track_id"]].append(player)
+                by_frame[player["frame_id"]].append(player)
+            targets = set()
+            for expected, actual in unresolved:
+                if expected["team"] != blue_team:
+                    continue
+                track = expected["temporary_track_id"]
+                window = rebound_identity_window(by_track[track], expected)
+                targets.update((row["frame_id"], track) for row in window if row["frame_id"] % 3 == 0)
+                votes = [row for row in actual["evidence"] if row["kind"] == "rebound_jersey"]
+                name = rebound_identity(window, votes, by_frame, expected)
+                if name is not None:
+                    expected["player_id"] = name
+                    expected["evidence"].extend(votes)
+            sampled = len(targets)
+        expected_report.update(rebound_jersey_sampled_crops=sampled,
+                               rebound_jersey_attributed=sum(expected["player_id"] is not None
+                                                             for expected, _ in unresolved))
+    if report != expected_report:
+        raise ValueError("Outside-rim report differs from the event ledger")
+    for expected, actual in paired:
+        if (any(actual[field] != value for field, value in expected.items() if field not in ("status", "evidence"))
+                or [row for row in actual["evidence"] if row["kind"] != "reviewed_native_frame"] != expected["evidence"]):
+            raise ValueError("Outside-rim rebound differs from the possession replay")
 
 
 def check(run, perception_cache=None, source_video=None, *, event_export=None):

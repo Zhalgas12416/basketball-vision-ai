@@ -699,6 +699,9 @@ with `--rim-foreground-recovery`. The experiment searches short gaps after
 an outside descent and replays possession with frozen player and nonplayer
 boxes. A recovered rebound can carry a temporary track and team. The
 review candidates stay outside confirmed box-score totals.
+When a team wears light jerseys with blue print, add
+`--rebound-attribution-blue-team A` or `B` to either command to check jersey
+consensus before the rebound on the same uninterrupted track.
 
 ```powershell
 & $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile
