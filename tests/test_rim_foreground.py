@@ -2,10 +2,26 @@ import unittest
 
 import numpy as np
 
-from adapters.rim_foreground import RimGap, request_backfills, request_gaps
+from adapters.rim_foreground import RimGap, request_backfills, request_gaps, request_lateral_gaps
 
 
 class RimForegroundTests(unittest.TestCase):
+    def test_lateral_request_requires_a_registered_outside_exit(self):
+        rim = [80, 44, 120, 56]
+        camera = [dict(timestamp_s=i*.04, rim=rim, anchor_id="left") for i in range(9)]
+        points = np.full((len(camera), 2), np.nan)
+        points[0], points[-1] = (98, 25), (143, 72)
+        accepted = np.isfinite(points).all(axis=1)
+        camera[4]["rim"] = None
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, set()), [RimGap(0, 8, lateral=True)])
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, {3}), [])
+
+        camera[5]["anchor_id"] = "right"
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, set()), [])
+        camera[5]["anchor_id"] = "left"
+        points[-1, 0] = 118
+        self.assertEqual(request_lateral_gaps(camera, points, accepted, set()), [])
+
     def test_backfill_requires_a_following_observed_descent_in_the_same_view(self):
         rim = [80, 44, 120, 56]
         camera = [dict(timestamp_s=i*.04, rim=rim, anchor_id="left") for i in range(14)]

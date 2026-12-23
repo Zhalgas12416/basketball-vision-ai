@@ -14,6 +14,7 @@ class RimGap:
     before: int
     after: int
     one_sided: bool = False
+    lateral: bool = False
 
     def missing(self):
         start = self.before if self.one_sided else self.before + 1
@@ -54,6 +55,32 @@ def request_gaps(camera, coordinates, accepted, *, budget=12):
     return requests
 
 
+def request_lateral_gaps(camera, coordinates, accepted, excluded, *, budget=12):
+    """Look for a near-rim descent ending outside either side of the basket."""
+    observed = [i for i, row in enumerate(camera) if accepted[i] and row["rim"] is not None]
+    requests = []
+    for i, j in zip(observed, observed[1:]):
+        if len(requests) >= budget:
+            break
+        first, last = camera[i], camera[j]
+        if not .18 <= last["timestamp_s"]-first["timestamp_s"] <= .60:
+            continue
+        if any(k in excluded for k in range(i+1, j)):
+            continue
+        registered = [k for k in range(i, j+1) if camera[k]["rim"] is not None]
+        if (len(registered) < .7*(j-i+1)
+                or any(camera[k]["anchor_id"] != first["anchor_id"] for k in registered)
+                or any(camera[b]["timestamp_s"]-camera[a]["timestamp_s"] > .16
+                       for a, b in zip(registered, registered[1:]))
+                or not any(not np.isfinite(coordinates[k]).all() for k in registered[1:-1])):
+            continue
+        x, y = _relative(coordinates[i], first["rim"])
+        u, v = _relative(coordinates[j], last["rim"])
+        if abs(x) <= .65 and -1.35 <= y <= -.25 and .90 <= abs(u) <= 1.55 and .30 <= v <= 1.35:
+            requests.append(RimGap(i, j, lateral=True))
+    return requests
+
+
 @dataclass
 class _RimCrop:
     anchor: str
@@ -76,7 +103,7 @@ class _RimCrop:
         self.images[index] = cv2.cvtColor(warped, cv2.COLOR_RGB2LAB).astype(np.float32)
         self.inverse[index] = np.linalg.inv(transform)
 
-    def detect(self, index, times):
+    def detect(self, index, times, *, forecast=None):
         if index not in self.images:
             return None
         samples = [image for i, image in self.images.items() if .29 <= abs(times[i]-times[index]) <= .87 and i%2 == 0]
@@ -84,6 +111,18 @@ class _RimCrop:
             return None
         background = np.median(np.asarray(samples), axis=0)
         light, red, _ = cv2.split(self.images[index])
+        if forecast is not None:
+            dark = np.clip(background[:, :, 0]-light-12, 0, 40)
+            chroma = np.clip((red-130)/14, 0, 1)
+            response = cv2.GaussianBlur(dark*chroma, (13, 13), 4.)
+            x, y = forecast
+            yy, xx = np.ogrid[:response.shape[0], :response.shape[1]]
+            mask = np.uint8((xx-x)**2 + (yy-y)**2 <= (self.radius*3)**2)
+            _, score, _, (x, y) = cv2.minMaxLoc(response, mask=mask)
+            if score < 8:
+                return None
+            u, v, weight = self.inverse[index] @ [x, y, 1.]
+            return RimObservation(float(u/weight), float(v/weight), float(score))
         chroma = np.maximum(red - 135, 0)
         foreground = np.maximum(red - background[:, :, 1], 0)
         darker = np.clip((background[:, :, 0] - light + 9)/20, .25, 1)
@@ -135,12 +174,15 @@ def request_backfills(camera, coordinates, accepted, excluded, *, budget=12):
     return requests
 
 
-def recover(video, camera, coordinates, accepted, *, backfill=False):
+def recover(video, camera, coordinates, accepted, *, backfill=False, lateral=False):
     """Use observed foreground pixels within requests. No request can trigger another."""
     requests = request_gaps(camera, coordinates, accepted)
     if backfill:
         excluded = {index for gap in requests for index in gap.missing()}
         requests.extend(request_backfills(camera, coordinates, accepted, excluded, budget=12-len(requests)))
+    if lateral:
+        excluded = {index for gap in requests for index in gap.missing()}
+        requests.extend(request_lateral_gaps(camera, coordinates, accepted, excluded, budget=12-len(requests)))
     if not requests:
         return requests, {}
     times = np.array([row["timestamp_s"] for row in camera])
@@ -166,8 +208,19 @@ def recover(video, camera, coordinates, accepted, *, backfill=False):
         raise ValueError("Source video did not cover the requested rim foreground crops")
     recovered = {}
     for gap, crop in crops.items():
+        if gap.lateral:
+            points = []
+            for index in (gap.before, gap.after):
+                u, v, weight = np.linalg.inv(crop.inverse[index]) @ [*coordinates[index], 1.]
+                points.append(np.array([u/weight, v/weight]))
         for index in gap.missing():
-            hit = crop.detect(index, times)
+            forecast = None
+            if gap.lateral:
+                if np.isfinite(coordinates[index]).all():
+                    continue
+                fraction = (times[index]-times[gap.before])/(times[gap.after]-times[gap.before])
+                forecast = points[0] + fraction*(points[1]-points[0])
+            hit = crop.detect(index, times, forecast=forecast)
             if hit is not None:
                 recovered[index] = hit
     return requests, recovered

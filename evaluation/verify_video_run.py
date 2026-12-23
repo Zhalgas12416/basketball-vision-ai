@@ -308,18 +308,21 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
             before, after = request["before_frame_id"], request["after_frame_id"]
             duration = native[after] - native[before]
             backward = request["reason"] == "observed_below_rim_descent"
-            if (request["reason"] not in ("observed_below_rim_descent", "observed_rim_bracket")
+            lateral = request["reason"] == "observed_lateral_exit"
+            if ((lateral and ("rim_lateral_recovery" not in status or not .18 <= duration <= .60))
+                    or request["reason"] not in ("observed_below_rim_descent", "observed_rim_bracket", "observed_lateral_exit")
                     or not .12 < duration <= (.48 + 1e-9 if backward else .66)
                     or not raw[after]["accepted"] or (not backward and not raw[before]["accepted"])):
                 raise ValueError("Rim foreground request lacks a valid observed bracket")
             frames = set(range(before if backward else before + 1, after))
-            if allowed & frames or any(raw[i]["raw_u"] is not None for i in frames):
+            if allowed & frames or (not lateral and any(raw[i]["raw_u"] is not None for i in frames)):
                 raise ValueError("Rim foreground request repeats or overwrites an observation")
             allowed.update(frames)
         supplements = {}
         for observation in foreground["observations"]:
             frame = observation["frame_id"]
             if (frame not in allowed or frame in supplements or native[frame] != observation["timestamp_s"]
+                    or raw[frame]["raw_u"] is not None
                     or not all(isfinite(observation[key]) for key in ("ball_u", "ball_v", "foreground_score"))):
                 raise ValueError("Invalid native rim foreground observation")
             supplements[frame] = observation
@@ -327,6 +330,35 @@ def check(run, perception_cache=None, source_video=None, *, event_export=None):
             for item in event["evidence"]:
                 if item["kind"] == "rim_foreground" and supplements.get(item["frame_id"]) != item:
                     raise ValueError("Event rim foreground evidence differs from its observation")
+        if status.get("rim_lateral_recovery"):
+            import numpy as np
+            from adapters.rim_foreground import recover, request_lateral_gaps
+
+            camera = pq.read_table(run/"analytics/camera_geometry.parquet").to_pylist()
+            balls = pq.read_table(run/"analytics/ball_trajectory.parquet", columns=["raw_u", "raw_v", "accepted"]).to_pylist()
+            coordinates = np.asarray([(row["raw_u"], row["raw_v"]) for row in balls], dtype=float)
+            accepted = [row["accepted"] for row in balls]
+            first_id = camera[0]["frame_id"]
+            ordinary = [row for row in foreground["requests"] if row["reason"] != "observed_lateral_exit"]
+            excluded = {i-first_id for row in ordinary for i in range(
+                row["before_frame_id"] + (row["reason"] == "observed_rim_bracket"), row["after_frame_id"])}
+            gaps = request_lateral_gaps(camera, coordinates, accepted, excluded, budget=12-len(ordinary))
+            expected = [(camera[gap.before]["frame_id"], camera[gap.after]["frame_id"]) for gap in gaps]
+            actual = [(row["before_frame_id"], row["after_frame_id"]) for row in foreground["requests"]
+                      if row["reason"] == "observed_lateral_exit"]
+            if expected != actual:
+                raise ValueError("Lateral rim requests differ from the frozen detector and camera observations")
+            if source_video is not None and actual:
+                _, hits = recover(source_video, camera, coordinates, accepted, lateral=True,
+                                  backfill=any(row["reason"] == "observed_below_rim_descent" for row in ordinary))
+                for gap in gaps:
+                    for i in gap.missing():
+                        replay = hits.get(i)
+                        item = supplements.get(camera[i]["frame_id"])
+                        if item is not None and (replay is None or
+                                (replay.u, replay.v, replay.foreground_score) !=
+                                (item["ball_u"], item["ball_v"], item["foreground_score"])):
+                            raise ValueError("Lateral foreground differs from the source crop")
     if "outside_rim_review" in status:
         if "rim_foreground" not in status:
             raise ValueError("Outside-rim review requires native rim foreground evidence")

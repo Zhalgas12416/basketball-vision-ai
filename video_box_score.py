@@ -107,7 +107,7 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         reviewed_events=None, perception_cache=None, dark_lower_leg_veto=False, sparse_rim_review=False,
         camera_timeline=None, rim_ball=False, rim_foreground=False, scoreboard_profile=None, rim_backfill=False,
         shot_attribution_blue_team=None, shot_launch_recovery=False, shot_attribution_dark_zero_team=None,
-        outside_rim_review=False, rebound_attribution_blue_team=None):
+        outside_rim_review=False, rebound_attribution_blue_team=None, rim_lateral_recovery=False):
     start = perf_counter()
     model = fit_calibration(json.loads(landmarks.read_text(encoding="utf-8-sig")))
     ref = model["reference"]
@@ -119,6 +119,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
         raise ValueError("Rim foreground recovery requires moving-camera sparse review")
     if rim_backfill and not rim_foreground:
         raise ValueError("Rim backfill requires foreground recovery")
+    if rim_lateral_recovery and not rim_foreground:
+        raise ValueError("Lateral rim recovery requires rim foreground recovery")
     if outside_rim_review and not rim_foreground:
         raise ValueError("Outside-rim review requires rim foreground recovery")
     if rebound_attribution_blue_team is not None and not outside_rim_review:
@@ -176,7 +178,8 @@ def run(video, landmarks, policy, out, end, hoop, *, ball_roi=None, ball_diamete
                            shot_attribution_dark_zero_team=shot_attribution_dark_zero_team,
                            shot_launch_recovery=shot_launch_recovery,
                            outside_rim_perception=perception if outside_rim_review else None,
-                           rebound_attribution_blue_team=rebound_attribution_blue_team)
+                           rebound_attribution_blue_team=rebound_attribution_blue_team,
+                           rim_lateral_recovery=rim_lateral_recovery)
     finished = perf_counter()
     timings = dict(perception=analytics_start-perception_start if perception_cache is None else None,
                    analytics=event_start-analytics_start, events_and_optional_render=finished-event_start)
@@ -222,6 +225,8 @@ if __name__ == "__main__":
                         help="recover native foreground evidence inside observed gaps near the moving rim")
     parser.add_argument("--rim-backfill", action="store_true",
                         help="look backward from an observed descent below the rim")
+    parser.add_argument("--rim-lateral-recovery", action="store_true",
+                        help="search native frames bracketed by an approach and an outside-rim descent")
     parser.add_argument("--scoreboard-profile", type=Path,
                         help="corroborate shot candidates with a configured on-screen scoreboard")
     parser.add_argument("--shot-attribution-blue-team", choices=("A", "B"),
@@ -246,4 +251,5 @@ if __name__ == "__main__":
                          shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
                          shot_launch_recovery=args.shot_launch_recovery,
                          outside_rim_review=args.outside_rim_review,
-                         rebound_attribution_blue_team=args.rebound_attribution_blue_team), indent=2))
+                         rebound_attribution_blue_team=args.rebound_attribution_blue_team,
+                         rim_lateral_recovery=args.rim_lateral_recovery), indent=2))

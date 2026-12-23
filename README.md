@@ -699,6 +699,11 @@ with `--rim-foreground-recovery`. The experiment searches short gaps after
 an outside descent and replays possession with frozen player and nonplayer
 boxes. A recovered rebound can carry a temporary track and team. The
 review candidates stay outside confirmed box-score totals.
+Add `--rim-lateral-recovery` with rim foreground recovery to search for a
+dark ball on empty native frames between two observed positions. The
+first observation must be above the rim and the second below and to one
+side. Brief camera-registration gaps are allowed between the anchors, and
+only frames with valid camera geometry contribute new measurements.
 When a team wears light jerseys with blue print, add
 `--rebound-attribution-blue-team A` or `B` to either command to check jersey
 consensus before the rebound on the same uninterrupted track.

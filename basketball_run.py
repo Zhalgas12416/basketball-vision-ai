@@ -361,7 +361,7 @@ def shot_candidates(evidence, hoop, events, temporary, sparse_rim_review):
         events.extend(review_sparse_rim_crossings(evidence, hoop, events))
 
 
-def foreground_shot_candidates(video, camera, balls, observed, events, *, backfill=False):
+def foreground_shot_candidates(video, camera, balls, observed, events, *, backfill=False, lateral=False):
     """Request native foreground evidence for shots without changing possession or passes."""
     import numpy as np
 
@@ -370,7 +370,8 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 
     geometry, anchor_rims = camera
     points = np.asarray([(row["raw_u"], row["raw_v"]) for row in balls], dtype=float)
-    requests, recovered = recover(video, geometry, points, [row["accepted"] for row in balls], backfill=backfill)
+    requests, recovered = recover(video, geometry, points, [row["accepted"] for row in balls],
+                                  backfill=backfill, lateral=lateral)
     backward_frames = {observed[index]["frame_id"] for gap in requests if gap.one_sided for index in gap.missing()}
     rows = list(observed)
     additions = {}
@@ -401,7 +402,8 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
             event["evidence"].extend(support)
             events.append(event)
     return dict(
-        requests=[dict(reason="observed_below_rim_descent" if gap.one_sided else "observed_rim_bracket",
+        requests=[dict(reason=("observed_lateral_exit" if gap.lateral else
+                               "observed_below_rim_descent" if gap.one_sided else "observed_rim_bracket"),
                        before_frame_id=observed[gap.before]["frame_id"],
                        after_frame_id=observed[gap.after]["frame_id"]) for gap in requests],
         observations=list(additions.values()),
@@ -411,7 +413,8 @@ def foreground_shot_candidates(video, camera, balls, observed, events, *, backfi
 def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=None, *, sparse_rim_review=False,
         camera=None, rim_foreground_video=None, scoreboard=None, rim_backfill=False, shot_attribution_blue_team=None,
         shot_attribution_dark_zero_team=None,
-        shot_launch_recovery=False, outside_rim_perception=None, rebound_attribution_blue_team=None):
+        shot_launch_recovery=False, outside_rim_perception=None, rebound_attribution_blue_team=None,
+        rim_lateral_recovery=False):
     timeline = pq.read_table(analytics/"timeline.parquet").to_pylist()
     players = pq.read_table(analytics/"players.parquet").to_pylist()
     balls = pq.read_table(analytics/"ball_trajectory.parquet").to_pylist()
@@ -422,6 +425,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         raise ValueError("Rim foreground recovery requires moving-camera sparse review and automatic evidence")
     if rim_backfill and rim_foreground_video is None:
         raise ValueError("Rim backfill requires foreground recovery")
+    if rim_lateral_recovery and rim_foreground_video is None:
+        raise ValueError("Lateral rim recovery requires foreground recovery")
     if outside_rim_perception is not None and (camera is None or rim_foreground_video is None):
         raise ValueError("Outside-rim review requires moving-camera foreground recovery")
     if rebound_attribution_blue_team is not None and (outside_rim_perception is None
@@ -469,7 +474,7 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
     foreground = None
     if rim_foreground_video is not None:
         foreground = foreground_shot_candidates(rim_foreground_video, camera, balls, observed, events,
-                                                 backfill=rim_backfill)
+                                                 backfill=rim_backfill, lateral=rim_lateral_recovery)
     reviews = json.loads(reviewed_events.read_text(encoding="utf-8-sig")) if reviewed_events else []
     apply_shot_reviews(events, observed, [r for r in reviews if r.get("event_type", "SHOT_ATTEMPT") == "SHOT_ATTEMPT"])
     scoreboard_export = None
@@ -566,6 +571,8 @@ def run(analytics, output, hoop=None, oracle=None, video=None, reviewed_events=N
         summary["sparse_rim_review"] = True
     if foreground is not None:
         summary["rim_foreground"] = {key: len(rows) for key, rows in foreground.items()}
+    if rim_lateral_recovery:
+        summary["rim_lateral_recovery"] = True
     if scoreboard_export is not None:
         summary["scoreboard"] = dict(readings=len(scoreboard_export["readings"]),
                                      updates=len(scoreboard_export["updates"]),
@@ -622,6 +629,8 @@ if __name__ == "__main__":
                         help="opt in to recovering native foreground evidence around the moving rim")
     parser.add_argument("--rim-backfill", action="store_true",
                         help="look backward from an observed descent below the rim")
+    parser.add_argument("--rim-lateral-recovery", action="store_true",
+                        help="search native frames bracketed by an approach and an outside-rim descent")
     parser.add_argument("--scoreboard", type=Path, nargs=2, metavar=("VIDEO", "PROFILE"),
                         help="opt in to corroborating shot candidates with a configured scoreboard")
     parser.add_argument("--shot-attribution-blue-team", choices=("A", "B"),
@@ -665,4 +674,5 @@ if __name__ == "__main__":
                          shot_attribution_dark_zero_team=args.shot_attribution_dark_zero_team,
                          shot_launch_recovery=args.shot_launch_recovery,
                          outside_rim_perception=args.outside_rim_review_perception,
-                         rebound_attribution_blue_team=args.rebound_attribution_blue_team), indent=2))
+                         rebound_attribution_blue_team=args.rebound_attribution_blue_team,
+                         rim_lateral_recovery=args.rim_lateral_recovery), indent=2))
