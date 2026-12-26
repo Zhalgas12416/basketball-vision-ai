@@ -35,7 +35,8 @@ def score(rows, labels, tolerance=16):
                 if hit:
                     d = math.hypot(hit[0] - x, hit[1] - y)
                     distances.append(d)
-                    relative.append(d / float(r["diameter"]))
+                    if r["diameter"] not in (None, ""):
+                        relative.append(d / float(r["diameter"]))
                     ok = d <= tolerance
                 tp += ok
                 fn += not ok
