@@ -29,7 +29,7 @@ class Probe(nn.Module):
         self.input = graph.input[0].name
         self.output = graph.output[0].name
 
-    def forward(self, x):
+    def forward(self, x, *, features=None):
         data = dict(zip(self.keys, self.params, strict=True))
         data[self.input] = x
         for node in self.ops:
@@ -42,6 +42,10 @@ class Probe(nn.Module):
                 if y.is_floating_point():
                     y = y.to(x.device)
             elif op == "Conv":
+                if features is not None and node.input[1].startswith(
+                    ("head.cls_preds.", "head.obj_preds.")
+                ):
+                    features[node.input[1]] = z
                 y = F.conv2d(*args, stride=a["strides"], padding=a["pads"][:2])
             elif op == "Sigmoid":
                 y = z.sigmoid()
