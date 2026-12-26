@@ -58,16 +58,29 @@ def detection_counts(predicted, reference, matched, *, exhaustive=True):
 def summarize(predicted, references, *, exhaustive=True, include_boundaries=False):
     pairs = align(predicted, references)
     fields = {}
+    errors = []
     for field in ("player_id", "recipient_id", "team", "outcome", "points"):
         reference_labeled = sum(r.get(field) not in (None, "UNKNOWN") for r in references)
         known = [(p, r) for p, r in pairs if r.get(field) not in (None, "UNKNOWN")]
-        reported = sum(p.get(field) not in (None, "UNKNOWN") for p, _ in known)
-        correct = sum(p.get(field) == r[field] for p, r in known if p.get(field) not in (None, "UNKNOWN"))
+        reported = correct = 0
+        for prediction, label in known:
+            value = prediction.get(field)
+            missing = value in (None, "UNKNOWN")
+            if not missing:
+                reported += 1
+                if value == label[field]:
+                    correct += 1
+                    continue
+            errors.append(dict(prediction=prediction["event_id"], reference=label["event_id"],
+                               field=field, reason="missing" if missing else "incorrect",
+                               expected=label[field], observed=value,
+                               start_frame_id=label["start_frame_id"], end_frame_id=label["end_frame_id"]))
         fields[field] = dict(reference_labeled=reference_labeled, labeled=len(known), reported=reported,
                              correct=correct, coverage=reported / reference_labeled if reference_labeled else None,
                              accuracy=correct / reported if reported else None)
     report = detection_counts(len(predicted), len(references), len(pairs), exhaustive=exhaustive)
     report["fields"] = fields
+    report["field_errors"] = errors
     report["matched_events"] = [dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs]
     if exhaustive:
         hits = {p["event_id"] for p, _ in pairs}
