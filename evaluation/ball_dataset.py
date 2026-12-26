@@ -57,9 +57,9 @@ def frozen_rows():
     return rows
 
 
-def reviewed(rows):
-    q = WORK / "queue.json"
-    doc = read(WORK / "reviews.json")
+def reviewed(rows, root=WORK):
+    q = root / "queue.json"
+    doc = read(root / "reviews.json")
     require(
         doc["schema"] == "ball.box.review.1" and doc["queue_sha256"] == digest(q),
         "Stale queue",

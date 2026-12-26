@@ -150,6 +150,8 @@ class Studio:
         button(card, "Open annotations.json...", self.browse).pack(fill="x")
         if (HOME.parent / "b3" / "queue.json").exists():
             button(card, "Review basketball boxes", self.review, True).pack(fill="x",pady=(7,0))
+        if (HOME.parent / "b3_game3" / "queue.json").exists():
+            button(card, "Review Game 3 boxes", self.review_game3, True).pack(fill="x", pady=(7, 0))
         recent = sorted(
             HOME.glob("*/annotations.json"),
             key=lambda p: p.stat().st_mtime,
@@ -161,6 +163,10 @@ class Studio:
                 "Resume latest   /   " + recent[0].parent.name,
                 lambda: self.open(recent[0]),
             ).pack(fill="x", pady=(7, 0))
+
+    def review_game3(self):
+        from evaluation.box_review import Review
+        Review(self, HOME.parent / "b3_game3")
 
     def review(self):
         from evaluation.box_review import Review

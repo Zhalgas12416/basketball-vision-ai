@@ -98,8 +98,8 @@ class Decisions:
 
 
 class Review:
-    def __init__(self, app):
-        self.store = Decisions()
+    def __init__(self, app, directory=None):
+        self.store = Decisions() if directory is None else Decisions(directory)
         self.app = app
         app.clear()
         root = app.root

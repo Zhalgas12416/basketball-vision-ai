@@ -79,3 +79,17 @@ recording identities for alternate edits of the same game. Collect separate
 blind validation boxes for checkpoint selection and fresh test boxes for
 mAP. Keep held-out point annotations unchanged. A pilot with four negatives
 and 88 percent of positives from one game cannot establish generalization.
+
+## Three-game revision
+
+The user selected three development games. The original pilot remains
+frozen. Run `python -m evaluation.three_game prepare` once to create a
+separate local queue and split plan in runs/b3_game3. Open Annotation
+Studio and choose Review Game 3 boxes. Review all 70 proposals (38 detector,
+30 circle, two radial). The 114 absent and 16 occluded rows are excluded.
+After review, check for secondary balls before using the new crops.
+Run `python -m evaluation.three_game export` to produce ball-v2. In each
+fold restrict images and annotations by source using the manifest.
+Rotate one validation game at a time across Games 1, 3 and 4. Use all
+three together only for the final fit after model selection. Game 2
+remains reserved. This plan does not execute training.
