@@ -4,6 +4,42 @@ from evaluation.event_replay import evaluate
 
 
 class EventReplayTests(unittest.TestCase):
+    def test_micro_counts_and_exact_errors_respect_scope_and_status(self):
+        def row(key, kind, start, player=None, status="CONFIRMED"):
+            return dict(event_id=key, event_type=kind, start_frame_id=start, end_frame_id=start+2,
+                        player_id=player, status=status)
+
+        reference = dict(source="fixture", first_frame_id=0, last_frame_id=60,
+                         event_types=["PASS", "REBOUND"],
+                         coverage_intervals={"PASS": [[0, 20]], "REBOUND": [[0, 60]]},
+                         events=[row("A", "PASS", 1, "A#5"), row("B", "PASS", 10, "B#2"),
+                                 row("C", "REBOUND", 25), row("D", "PASS", 40, "B#1")])
+        events = [row("good", "PASS", 1, "A#5"), row("duplicate", "PASS", 2),
+                  row("pending", "PASS", 10, "B#3", "REVIEW"), row("boundary", "PASS", 20),
+                  row("outside", "PASS", 50), row("discarded", "REBOUND", 25, status="REJECTED")]
+        result = evaluate(events, reference)
+        passes, rebounds = (result["per_type"][kind] for kind in ("PASS", "REBOUND"))
+        self.assertEqual(passes["confirmed"]["false_negative_ids"], ["B"])
+        self.assertEqual(passes["including_review"]["false_negative_ids"], [])
+        self.assertEqual(passes["confirmed"]["false_positive_ids"], ["duplicate"])
+        self.assertEqual(passes["boundary_prediction_ids"], ["boundary"])
+        self.assertNotIn("false_positive_ids", passes["selected_outside_exhaustive"]["confirmed"])
+        self.assertEqual(rebounds["including_review"]["false_negative_ids"], ["C"])
+        confirmed, proposals = (result["micro"][mode] for mode in ("confirmed", "including_review"))
+        self.assertEqual((confirmed["precision"], confirmed["recall"], confirmed["f1"]), (.5, 1/3, .4))
+        self.assertEqual(confirmed["player_id"]["coverage"], .5)
+        self.assertEqual(proposals["player_id"]["accuracy"], .5)
+        self.assertEqual(proposals["f1"], 2/3)
+
+    def test_no_predictions_leave_precision_and_attribution_undefined(self):
+        reference = dict(source="fixture", first_frame_id=0, last_frame_id=10, event_types=["PASS"],
+                         events=[dict(event_id="R", event_type="PASS", start_frame_id=1, end_frame_id=3,
+                                      player_id="A#1")])
+        result = evaluate([], reference)["micro"]["confirmed"]
+        self.assertIsNone(result["precision"])
+        self.assertIsNone(result["player_id"]["accuracy"])
+        self.assertEqual((result["recall"], result["f1"], result["player_id"]["coverage"]), (0, 0, 0))
+
     def test_partial_reference_keeps_selected_events_out_of_precision(self):
         def shot(event_id, start, end):
             return dict(event_id=event_id, event_type="SHOT_ATTEMPT", start_frame_id=start,

@@ -47,11 +47,16 @@ def align(predicted, references):
     return pairs[::-1]
 
 
+def detection_counts(predicted, reference, matched, *, exhaustive=True):
+    total = predicted + reference
+    return dict(predicted=predicted, reference=reference, matched=matched,
+                precision=matched / predicted if exhaustive and predicted else None,
+                recall=matched / reference if reference else None,
+                f1=2 * matched / total if exhaustive and total else None)
+
+
 def summarize(predicted, references, *, exhaustive=True, include_boundaries=False):
     pairs = align(predicted, references)
-    count = len(pairs)
-    precision = count / len(predicted) if exhaustive and predicted else None
-    recall = count / len(references) if references else None
     fields = {}
     for field in ("player_id", "recipient_id", "team", "outcome", "points"):
         reference_labeled = sum(r.get(field) not in (None, "UNKNOWN") for r in references)
@@ -61,12 +66,14 @@ def summarize(predicted, references, *, exhaustive=True, include_boundaries=Fals
         fields[field] = dict(reference_labeled=reference_labeled, labeled=len(known), reported=reported,
                              correct=correct, coverage=reported / reference_labeled if reference_labeled else None,
                              accuracy=correct / reported if reported else None)
-    report = dict(predicted=len(predicted), reference=len(references), matched=count,
-                  precision=precision, recall=recall,
-                  f1=2 * count / (len(predicted) + len(references))
-                  if exhaustive and (predicted or references) else None,
-                  fields=fields,
-                  matched_events=[dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs])
+    report = detection_counts(len(predicted), len(references), len(pairs), exhaustive=exhaustive)
+    report["fields"] = fields
+    report["matched_events"] = [dict(prediction=p["event_id"], reference=r["event_id"]) for p, r in pairs]
+    if exhaustive:
+        hits = {p["event_id"] for p, _ in pairs}
+        found = {r["event_id"] for _, r in pairs}
+        report["false_positive_ids"] = [p["event_id"] for p in predicted if p["event_id"] not in hits]
+        report["false_negative_ids"] = [r["event_id"] for r in references if r["event_id"] not in found]
     if include_boundaries:
         for match, (prediction, label) in zip(report["matched_events"], pairs, strict=True):
             for side in ("start", "end"):
@@ -74,6 +81,18 @@ def summarize(predicted, references, *, exhaustive=True, include_boundaries=Fals
                 match[f"{side}_error_frames"] = (prediction[frame] - label[frame]
                                                  if label.get(f"{side}_boundary_observed", True) else None)
     return report
+
+
+def micro_summary(rows):
+    totals = detection_counts(sum(r["predicted"] for r in rows), sum(r["reference"] for r in rows),
+                              sum(r["matched"] for r in rows))
+    player = {key: sum(r["fields"]["player_id"][key] for r in rows)
+              for key in ("reference_labeled", "labeled", "reported", "correct")}
+    labeled, reported = player["reference_labeled"], player["reported"]
+    player["accuracy"] = player["correct"] / reported if reported else None
+    player["coverage"] = reported / labeled if labeled else None
+    totals["player_id"] = player
+    return totals
 
 
 def coverage_intervals(reference, kinds, first, last):
@@ -231,6 +250,8 @@ def evaluate(events, reference):
         }
     result = dict(source=reference["source"], first_frame_id=first, last_frame_id=last,
                   matching="ordered_one_to_one_native_interval_overlap", per_type=report)
+    result["micro"] = {mode: micro_summary([row[mode] for row in report.values()])
+                       for mode in ("confirmed", "including_review")}
     if shot_outcome is not None:
         result["shot_outcome"] = shot_outcome
     if coverage is not None:
