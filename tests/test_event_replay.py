@@ -4,6 +4,25 @@ from evaluation.event_replay import evaluate
 
 
 class EventReplayTests(unittest.TestCase):
+    def test_field_errors_separate_missing_wrong_and_unknown_truth(self):
+        shot = dict(event_type="SHOT_ATTEMPT", start_frame_id=8, end_frame_id=15)
+        label = dict(shot, event_id="S", points=0, outcome="MISSED", player_id="UNKNOWN", team="A")
+        ref = dict(source="fixture", first_frame_id=0, last_frame_id=20, events=[label],
+                   event_types=["SHOT_ATTEMPT"], coverage_intervals={"SHOT_ATTEMPT": [[0, 20]]})
+        proposal = dict(shot, event_id="P", status="REVIEW", points=2, outcome="MADE",
+                        player_id="A#2", team="UNKNOWN")
+        result = evaluate([proposal], ref)["per_type"]["SHOT_ATTEMPT"]
+        self.assertEqual(result["confirmed"]["field_errors"], [])
+        self.assertEqual(result["confirmed"]["false_negative_ids"], ["S"])
+        errors = result["including_review"]["field_errors"]
+        self.assertCountEqual([(e["field"], e["reason"]) for e in errors],
+                              [("points", "incorrect"), ("outcome", "incorrect"), ("team", "missing")])
+        for error in errors:
+            self.assertEqual((error["prediction"], error["reference"]), ("P", "S"))
+            self.assertEqual((error["start_frame_id"], error["end_frame_id"]), (8, 15))
+            self.assertEqual(error["expected"], label[error["field"]])
+            self.assertEqual(error["observed"], proposal[error["field"]])
+
     def test_micro_counts_and_exact_errors_respect_scope_and_status(self):
         def row(key, kind, start, player=None, status="CONFIRMED"):
             return dict(event_id=key, event_type=kind, start_frame_id=start, end_frame_id=start+2,
