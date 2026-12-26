@@ -86,3 +86,25 @@ versus 0.763 with the extra temporal pass. No reliable winner established.
 using the normal project dependencies after a conflicting optional NumPy
 version broke imports. Temporary UI session verified edit, accept, reject,
 uncertain, undo and resume. Next action is human review. No automatic training.
+
+## Review controls experiment
+
+The queue remains immutable. W grows each dimension by about 10 percent,
+S shrinks it, arrows move one native pixel. A and D browse. When offered,
+G previews a larger estimate from the original box, C resets and Enter
+accepts. Changes are saved only on a decision. The counter measures edits
+against original proposals among accepted items first reviewed with the
+new controls. Rejections and uncertain decisions only count toward progress.
+
+Run python -m evaluation.box_sizing_eval against the original 137 reviews
+to reproduce the comparison (mean IoU, count at IoU >= 0.70, changed boxes,
+previously unchanged boxes affected, accepted count). First 96 entries across
+six clips provided 95 accepts for calibration. Entries 97-137 came from three
+other clips. These are assisted reviews and cannot establish independent
+accuracy. Mean overlap with prior accepts on the 41 held-out samples was
+0.914 original, 0.727 drag-based expansion, 0.828 neighboring proposal sizes
+and 0.723 combined. Drag-based expansion altered 11 unchanged boxes.
+No expansion by default. 213 optional estimates for 462 pending entries.
+Measure manual corrections prospectively after 50 more decisions.
+439 tests passed. Temporary session verified G, reset, nudge, enlarge,
+accept, progress, undo, navigation and resume. No training.

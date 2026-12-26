@@ -9,6 +9,7 @@ from PIL import Image, ImageTk
 
 from evaluation.annotation_studio import BG, GREEN, PANEL, button, label
 from evaluation.box_proposals import WORK, bounded, image
+from evaluation.box_sizing import estimate, nudge, resize
 from evaluation.studio_session import save
 
 
@@ -27,6 +28,22 @@ class Decisions:
                 raise ValueError("Review queue has changed")
         self.rev = self.version()
         self.history = []
+        self.suggestions = [
+            estimate(self.items, i, 2, 0.75, "drag") for i in range(len(self.items))
+        ]
+
+    def progress(self):
+        records = self.doc["reviews"]
+        fresh = [(int(k), v) for k, v in records.items() if v.get("controls") == 2]
+        accepted = [(i, v) for i, v in fresh if v["decision"] == "accepted"]
+        count = len(accepted)
+        edits = sum(self.items[i]["box"] != v["xyxy"] for i, v in accepted)
+        rate = (
+            f"{edits}/{count} edited ({edits / count:.0%})"
+            if count
+            else "No new accepts"
+        )
+        return f"New reviews {len(fresh)}   /   {rate}"
 
     def version(self):
         return self.path.stat().st_mtime_ns if self.path.exists() else None
@@ -65,6 +82,9 @@ class Decisions:
             "source": r["source"],
             "source_pts": r["source_pts"],
             "decision": status,
+            "controls": self.doc["reviews"].get(str(i), {}).get("controls", 1)
+            if str(i) in self.doc["reviews"]
+            else 2,
             "xyxy": box if status == "accepted" else None,
         }
         self.history.append((i, self.write(i, value)))
@@ -99,7 +119,9 @@ class Review:
         )
         self.scene.pack()
         self.note = label(panel, "", 10, GREEN)
-        self.note.pack(pady=6)
+        self.note.pack(pady=3)
+        self.stats = label(panel, "", 9)
+        self.stats.pack(pady=2)
         for title, fn in [
             ("Accept    Enter", lambda: self.commit("accepted")),
             ("Uncertain    U", lambda: self.commit("uncertain")),
@@ -110,9 +132,9 @@ class Review:
             button(panel, title, fn, title.startswith("Accept")).pack(fill="x", pady=2)
         label(
             panel,
-            "Drag inside to move\nDrag corners to resize\nDrag outside to redraw\nScroll to zoom   /   A D to browse\nFit the visible ball tightly.\nUse U for ambiguous edges.",
-            10,
-        ).pack(pady=6)
+            "W / S   grow / shrink 10%\nArrows   move 1 px    A / D   browse\nG   try larger box when offered\nDrag inside to move or corners to size\nDrag outside to redraw   /   scroll zoom",
+            9,
+        ).pack(pady=3)
         self.c = tk.Canvas(root, bg=BG, highlightthickness=0, cursor="crosshair")
         self.c.pack(fill="both", expand=True, padx=10, pady=6)
         self.c.bind("<Configure>", lambda e: self.render())
@@ -135,6 +157,7 @@ class Review:
         reviews = self.store.doc["reviews"]
         rec = reviews.get(str(i), {})
         self.box = rec.get("xyxy") or item["box"]
+        self.stats.config(text=self.store.progress())
         self.header.config(
             text=f"{i + 1} / {len(self.store.items)}     |     {len(reviews)} saved     |     {row['state']}    {rec.get('decision', '')}"
         )
@@ -177,9 +200,13 @@ class Review:
         for x, y in points:
             self.c.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill=GREEN, tags="rect")
         a, b, c, d = self.box
-        self.note.config(
-            text=f"{c - a} x {d - b} px   /   {self.store.items[self.i]['method']} proposal"
+        item = self.store.items[self.i]
+        hint = (
+            "   G: larger?"
+            if self.box == item["box"] and self.store.suggestions[self.i] != self.box
+            else ""
         )
+        self.note.config(text=f"{c - a} x {d - b} px   /   {item['method']}{hint}")
 
     def coords(self, e):
         return round((e.x - self.x) / self.scale), round((e.y - self.y) / self.scale)
@@ -235,10 +262,21 @@ class Review:
         k = e.keysym.lower()
         if k in ("return", "u", "r"):
             self.commit({"return": "accepted", "u": "uncertain", "r": "rejected"}[k])
-        elif k in ("a", "d", "left", "right"):
-            self.show(
-                (self.i + (-1 if k in ("a", "left") else 1)) % len(self.store.items)
-            )
+        elif k in ("a", "d"):
+            self.show((self.i + (-1 if k == "a" else 1)) % len(self.store.items))
+        elif k in ("w", "s", "left", "right", "up", "down", "g"):
+            if k in ("w", "s"):
+                self.box = resize(self.box, 1.1 if k == "w" else 0.9)
+            elif k == "g":
+                if self.box == self.store.items[self.i]["box"]:
+                    self.box = self.store.suggestions[self.i]
+            else:
+                self.box = nudge(
+                    self.box,
+                    int(k == "right") - int(k == "left"),
+                    int(k == "down") - int(k == "up"),
+                )
+            self.paint()
         elif k in ("z", "c", "escape"):
             {"z": self.undo, "c": self.reset, "escape": self.home}[k]()
         return "break"

@@ -51,3 +51,26 @@ class BoxReviewTests(unittest.TestCase):
         self.assertEqual(choose({"u": 1, "v": 1}, {}), ("manual", [0, 0, 19, 19]))
         self.assertAlmostEqual(iou([0, 0, 2, 2], [1, 0, 3, 2]), 1 / 3)
         self.assertEqual(iou(None, [0, 0, 2, 2]), 0)
+
+    def test_keyboard_bounds(self):
+        from evaluation.box_sizing import nudge, resize
+
+        box = [0, 0, 20, 20]
+        self.assertEqual(nudge(box, -1, -1), box)
+        self.assertEqual(nudge(box, 1, 1), [1, 1, 21, 21])
+        self.assertEqual(resize(box, 1.1), [0, 0, 22, 22])
+        self.assertEqual(resize(box, 0.9), [1, 1, 19, 19])
+        self.assertEqual(
+            resize([1919, 1079, 1920, 1080], 0.9), [1919, 1079, 1920, 1080]
+        )
+
+    def test_proposal_optional_and_progress(self):
+        self.item["row"]["diameter"] = "52"
+        self.queue.write_text(json.dumps([self.item]))
+        d = Decisions(self.root)
+        self.assertNotEqual(d.suggestions[0], self.item["box"])
+        self.assertFalse(d.doc["reviews"])
+        d.decide(0, "accepted", d.suggestions[0])
+        self.assertIn("1/1 edited", d.progress())
+        d.undo()
+        self.assertIn("New reviews 0", d.progress())
