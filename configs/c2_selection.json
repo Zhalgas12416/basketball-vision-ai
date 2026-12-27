@@ -1,0 +1,26 @@
+{
+  "scale": "runs/multigame/nms_scale/study-0pwgjzts",
+  "confidence": "runs/multigame/confidence/study-3uide7v5",
+  "review": "runs/c2_review",
+  "pins": {
+    "scale": "4ffbd5eed7e99845b7c2fc768727024c057a261b7b6d3d047659bc1bcc08edb4",
+    "confidence": "2ce135f49d37268a0fffae9b87750505a90975cc7710e599b12845c668297a3d",
+    "review": "d9e4c8998bfd2b4e661481fe80b1aa65cbeb9e7d2389a5484543b9d90a63cfbf"
+  },
+  "cuts": [
+    0.01,
+    0.05,
+    0.1,
+    0.2,
+    0.35,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    0.95,
+    0.99
+  ],
+  "floor": 0.6744,
+  "seed": 12027
+}
