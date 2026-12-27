@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from trajectory_evaluation import evaluate, synthetic
+from scripts.trajectory_evaluation import evaluate, synthetic
 
 
 class TrajectoryEvaluationTests(unittest.TestCase):

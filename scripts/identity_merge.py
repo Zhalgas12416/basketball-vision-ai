@@ -14,10 +14,10 @@ import pyarrow.parquet as pq
 from adapters.player_recovery import iou
 from adapters.video import iter_frames
 from configs import player_recovery as cfg
-from experimental_pipeline import jersey_stage
+from scripts.experimental_pipeline import jersey_stage
 from identification.jersey_reentry import MAX_REENTRY_GAP_S, _observation
 from identification.track_stitcher import split_track
-from team_run import dump
+from scripts.team_run import dump
 
 
 def grouped(rows):

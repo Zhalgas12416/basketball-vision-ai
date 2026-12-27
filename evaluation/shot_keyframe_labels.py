@@ -10,7 +10,7 @@ from PIL import Image
 
 from adapters.video import iter_frames
 from evaluation.team_cache import digest
-from team_run import dump
+from scripts.team_run import dump
 
 
 def thumbnail(image):

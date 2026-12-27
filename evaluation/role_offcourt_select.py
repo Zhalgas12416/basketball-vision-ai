@@ -14,7 +14,7 @@ from identification.role_forest import forest_score
 from identification.role_classifier import GEOMETRY_DIM, features_for_rows
 from identification.team_policy import abstain_team_assignments, predict_rows
 from evaluation.team_cache import digest
-from team_run import dump
+from scripts.team_run import dump
 
 
 def select(root, cache, policy, out):

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-import benchmark_stills as bench
+from scripts import benchmark_stills as bench
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
 

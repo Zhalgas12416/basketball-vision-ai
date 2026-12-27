@@ -64,7 +64,7 @@ class ActivePlayerTest(unittest.TestCase):
         self.assertTrue(decide(dict(row, motion=.9))[1])
 
     def test_screening_metrics_use_source_height(self):
-        from active_benchmark import summary
+        from scripts.active_benchmark import summary
         row = dict(role="player", height=.20, scale=1., floor=.1, perspective=.2,
                    court=None, motion=None)
         counts = summary([row, dict(row, role="other", height=.06, scale=.1)])

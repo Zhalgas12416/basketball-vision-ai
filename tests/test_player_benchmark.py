@@ -6,7 +6,7 @@ from PIL import Image
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
 from adapters.yolox import detect_frames
-from player_benchmark import score
+from scripts.player_benchmark import score
 
 
 def player(i, key):

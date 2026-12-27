@@ -18,8 +18,8 @@ from PIL import Image
 from adapters.multiscale import proposals
 from adapters.yolox import _network, SHA256
 from configs import config, team_classification
-from team_data import sources, records
-from team_run import policies, dump
+from scripts.team_data import sources, records
+from scripts.team_run import policies, dump
 
 BASE = "ac44417c4b041a67cd8c01b9c45119663b398607"
 METHODS = ("region=skin", "candidate", "histogram_BC", "legacy")
@@ -60,6 +60,13 @@ def prepare(root, cache):
     if current != original:
         raise ValueError("Frozen team classifier changed")
     tracked.remove(path)
+    # Compare the relocated runners with their original paths in the frozen tree.
+    for runner in ("team_data.py", "team_run.py"):
+        expected = subprocess.check_output(["git", "show", BASE + ":" + runner], text=True)
+        expected = expected.replace("from team_data import ", "from scripts.team_data import ")
+        if (Path("scripts") / runner).read_text(encoding="utf-8") != expected:
+            raise ValueError(f"Frozen team runner changed: {runner}")
+        tracked.remove(runner)
     subprocess.run(["git","diff","--exit-code","--quiet",BASE,"--",*tracked],check=True)
     cv2.setNumThreads(4)
     cache.mkdir(parents=True,exist_ok=True)

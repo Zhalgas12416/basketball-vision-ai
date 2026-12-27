@@ -2,6 +2,43 @@
 
 Review basketball clips from a fixed camera. The pipeline tracks people and the ball, projects feet onto a calibrated floor plane and estimates team colours and player control. An optional offline pass reads jerseys and links player IDs within a clip. Cross-game identities, shot outcomes and verified box scores are future work.
 
+## Reproduce the multi-game benchmark
+
+From the repository root with dependencies installed, run
+
+```powershell
+python main.py evaluate
+```
+
+The default experiment uses `configs/multigame.json`. If the private archive
+moved, copy this config locally, edit the root and output paths and pass
+`--config path/to/copy.json`. The archive, policy and YOLOX weights must
+already exist locally. The command checks input hashes before inference.
+
+This regression replays frozen E-BARD proposals and reruns YOLOX on COCO
+images with the same pinned policy artifact. It excludes the first two
+E-BARD frames per game from scoring and checks that the development,
+calibration and final game lists are disjoint. Both datasets have been
+inspected before. COCO games overlap the publisher's training or validation
+splits. These samples cannot establish unseen-game performance or ID continuity.
+
+Each run creates a fresh folder under `runs/multigame/`. Read `metrics.json`
+for pooled counts, `per_game.csv` for individual games and `environment.json`
+for revision and package versions. Only runs with `complete.json` passed.
+The regression compares the selected detector guard's per-game counts against
+the archived 36-game E-BARD and three-game COCO evaluations. A mismatch
+returns a nonzero exit code and leaves both reports available for inspection.
+Keep the original lock unchanged when investigating differences.
+
+Aligned scores allow swapping team A and B per game using the scored labels.
+They measure grouping quality. Fixed recall uses literal labels. Matched
+player retention excludes detector misses while player recall includes them.
+Referee rejection is measured only on matched officials.
+
+Standalone runners moved to `scripts/`. For example, use
+`python -m scripts.team_run` in place of `python team_run.py`.
+The existing video CLI remains available.
+
 ## Run the offline demo
 
 Use Python 3.12. From the repository root in Windows PowerShell, create an environment once, then run the tests and demo.
@@ -135,8 +172,8 @@ With only one recent measurement, a multi-frame chunk holds its current window u
 Inspect the dashed yellow rectangle in `review.html` and the full timeline in `ball_crops.csv`. A separate cached experiment uses 50 private lossless stills from the development clip. The search is restricted to the original-pixel rectangle (650, 100, 2150, 1250) covered by those stills. It writes a replay, trace and Parquet cache for each dynamic run.
 
 ```powershell
-& $python benchmark_stills.py --dynamic-ball --out runs/dynamic-default
-& $python benchmark_stills.py --dynamic-ball --seed-roi 1120 580 1760 1220 --out runs/dynamic-center
+& $python -m scripts.benchmark_stills --dynamic-ball --out runs/dynamic-default
+& $python -m scripts.benchmark_stills --dynamic-ball --seed-roi 1120 580 1760 1220 --out runs/dynamic-center
 ```
 
 For the disconnected GPU experiment, use the SAM environment below and add `--sam`. Each moving SAM window has its own YOLOX-M fallback on misses. Compare to a fixed SAM run with the same initial window and frame IDs. The cached SAM benchmark checks that Windows reports no active network connection. After inference, `coverage.visible_inside` counts labeled centres inside the actual windows and `coverage.outside_frame_ids` lists the remaining visible labels. Coverage helps separate crop drift from detector misses. It does not measure detection accuracy.
@@ -146,7 +183,7 @@ For the disconnected GPU experiment, use the SAM environment below and add `--sa
 Run this CPU pass on a completed dynamic SAM stills benchmark, keeping the original output folder intact. It needs the same private native PNGs, crop trace, preview and labels as the benchmark. No SAM, video decoding or downloads are required.
 
 ```powershell
-& $python recover_stills.py runs/dynamic_sam_02 --out runs/ball_recovery_01 --mask-check
+& $python -m scripts.recover_stills runs/dynamic_sam_02 --out runs/ball_recovery_01 --mask-check
 ```
 
 The search uses the original saved crop for each missing frame. For two nearby detections at times (t_0,t_1), the search centre is `p0 + (p1 - p0) * (t - t0) / (t1 - t0)` in source pixels. For gaps up to 0.5 s it searches within 1.5 expected diameters of that point. Only a local peak of the dark-orange disk response can supply a box. A blank crop stays missing. Near the beginning or end, the search radius grows with time from the closest detection. Two adjacent peaks must move consistently before either is accepted. Recovered boxes never anchor another search.
@@ -235,7 +272,7 @@ Disconnect the machine before trained inference. The offline environment flags a
 $env:HF_HUB_OFFLINE = "1"
 $env:HF_HUB_DISABLE_TELEMETRY = "1"
 $env:DO_NOT_TRACK = "1"
-& $python benchmark_jerseys.py --run runs/appearance-01 --reference runs/identified-01 --templates data/jerseys --native runs/native --weights weights/SmolVLM2 --out runs/paired-01 --labels data/annotations/jersey_truth.csv
+& $python -m scripts.benchmark_jerseys --run runs/appearance-01 --reference runs/identified-01 --templates data/jerseys --native runs/native --weights weights/SmolVLM2 --out runs/paired-01 --labels data/annotations/jersey_truth.csv
 ```
 
 The benchmark replays the reference sampling, segmentation and team assignments, verifies template predictions, and feeds both readers the same native RGB crops. A separate stress test halves both input dimensions before VLM preprocessing. Each VLM run uses a single 512-pixel tile. Pass `--single-tile` to `main.py identify --smolvlm` to reproduce the native default-prompt batch-two configuration. Normal tracking and reader defaults stay unchanged.
@@ -256,8 +293,8 @@ For an offline comparison, use the same native template reference as the paired 
 
 ```powershell
 $shared = @("--run","runs/appearance-01","--reference","runs/identified-01","--templates","data/jerseys","--native","runs/native","--weights","weights/SmolVLM2","--out","runs/quality-01","--split","728")
-& $python measure_jersey_quality.py @shared
-& $python score_jersey_quality.py @shared --visibility data/annotations/jersey_visibility.csv --labels data/annotations/jersey_truth.csv --cached runs/paired-01
+& $python -m scripts.measure_jersey_quality @shared
+& $python -m scripts.score_jersey_quality @shared --visibility data/annotations/jersey_visibility.csv --labels data/annotations/jersey_truth.csv --cached runs/paired-01
 ```
 
 Label shuffled crops before checking predictions. The visibility CSV needs `frame_id,temp_track_id,visibility` with one of `readable`, `partial`, `unreadable`, `number-not-visible` per crop. Only complete, certain reads get a digit label. Partial means a fragment is legible. Unreadable means print is visible without a legible digit. The last class includes side views and people without numerals. Digit errors are undefined on unlabelled crops. The report counts emitted answers and tens separately.
@@ -301,10 +338,10 @@ Use the same native reference, templates, cached native batch-two outputs and in
 ```powershell
 $params = @("--run","runs/appearance-01","--reference","runs/identified-01","--templates","data/jerseys","--native","runs/native","--weights","weights/SmolVLM2","--out","runs/routing-01","--split","728")
 foreach ($mode in "template","vlm","hybrid","filtered","fixed","adaptive","tighter","adaptive_tighter","top3") {
-    & $python run_jersey_routing.py @params --policy $mode
+    & $python -m scripts.run_jersey_routing @params --policy $mode
     if ($LASTEXITCODE -ne 0) { throw "Failed policy $mode" }
 }
-& $python score_jersey_routing.py @params --labels data/annotations/jersey_truth.csv --cached runs/paired-01
+& $python -m scripts.score_jersey_routing @params --labels data/annotations/jersey_truth.csv --cached runs/paired-01
 ```
 
 Use `--cached-only` on the scoring command to run the parameter sweeps without CUDA. Each period has its own state. Correlation, margin, detail and weak-match floor sweeps use one changed threshold at a time. The native VLM run supplies cached predictions for requests, so replay cannot measure latency or capture changes from rebatching. Compare the fresh and cached decision differences in `comparison.csv` and the per-policy logs. The JSON report contains the complete sweeps and Pareto sets.
@@ -389,7 +426,7 @@ reads local caches. No perception or jersey model is loaded. Choose a new output
 directory for each run.
 
 ```powershell
-python timeline_run.py --players runs/quality_replay_01 --ball runs/court_02_cascade --compare runs/court_02_color --labels data/annotations/court_02_timeline.csv --roles data/annotations/court_02_roles.csv --split 588 --method gap_ca --out runs/unified_review --video 'data/raw_clips/training recording 2.mov'
+python -m scripts.timeline_run --players runs/quality_replay_01 --ball runs/court_02_cascade --compare runs/court_02_color --labels data/annotations/court_02_timeline.csv --roles data/annotations/court_02_roles.csv --split 588 --method gap_ca --out runs/unified_review --video 'data/raw_clips/training recording 2.mov'
 ```
 
 Use --method raw for the bypass. Omit --video to skip the annotated movie and
@@ -452,7 +489,7 @@ separate CPU analysis pass. It checks the original FSM against the saved
 timeline, leaves upstream caches alone and produces no game events.
 
 ```powershell
-python possession_run.py --run runs/unified_03 --players runs/quality_replay_01 --ball runs/court_02_cascade --roles data/annotations/court_02_roles.csv --labels data/annotations/court_02_possession.csv --split 588 --policy flow --feature chest --video 'data/raw_clips/training recording 2.mov' --out runs/possession_review
+python -m scripts.possession_run --run runs/unified_03 --players runs/quality_replay_01 --ball runs/court_02_cascade --roles data/annotations/court_02_roles.csv --labels data/annotations/court_02_possession.csv --split 588 --policy flow --feature chest --video 'data/raw_clips/training recording 2.mov' --out runs/possession_review
 ```
 
 Select a new output folder. Use --policy baseline for original decisions,
@@ -513,7 +550,7 @@ Run the CPU pipeline on a native video interval with a local, frozen team and
 referee policy. Use a fresh output directory.
 
 ```powershell
-& $python experimental_pipeline.py $video $policy $out --start 7 --end 12 --jerseys --bridge-jersey-gaps --jersey-read-spacing 0.06 --guarded-jersey-readers --render
+& $python -m scripts.experimental_pipeline $video $policy $out --start 7 --end 12 --jerseys --bridge-jersey-gaps --jersey-read-spacing 0.06 --guarded-jersey-readers --render
 ```
 
 The guarded readers try the light-uniform reader after a dark-reader
@@ -543,7 +580,7 @@ Supply the ball cache from the same video. The experimental run may cover
 additional frames beyond the ball interval.
 
 ```powershell
-& $python timeline_run.py --experimental-players $out --ball $ballCache --labels $ballLabels --split 588 --method gap_ca --out $analytics
+& $python -m scripts.timeline_run --experimental-players $out --ball $ballCache --labels $ballLabels --split 588 --method gap_ca --out $analytics
 ```
 
 The export uses retrospective IDs when available and retains temporary IDs
@@ -573,7 +610,7 @@ the experimental player pipeline on an overlapping later interval using
 the same video and policy. Then reconcile both caches.
 
 ```powershell
-& $python identity_merge.py $primary $extension $video $merged
+& $python -m scripts.identity_merge $primary $extension $video $merged
 ```
 
 This replays jersey reading densely on the primary cache and adds an
@@ -591,7 +628,7 @@ team/role policy. Give a native rim box for shot proposals. Omit the end time
 to process through the end of the recording.
 
 ```powershell
-& $python video_box_score.py $video $landmarks $policy $result --end $end --hoop $left $top $right $bottom --render
+& $python -m scripts.video_box_score $video $landmarks $policy $result --end $end --hoop $left $top $right $bottom --render
 ```
 
 The command creates perception, analytics and event folders without
@@ -621,7 +658,7 @@ anchors. Include reference shots of both baskets and intermediate views.
 
 ```powershell
 & $python -m geometry.moving_camera $video $anchors $geometry --start $start --end $end
-& $python video_box_score.py $video $landmarks $policy $result --end $end --camera-timeline $geometry --sparse-rim-review --render
+& $python -m scripts.video_box_score $video $landmarks $policy $result --end $end --camera-timeline $geometry --sparse-rim-review --render
 & $python -m evaluation.verify_video_run $result --video $video
 ```
 
@@ -640,7 +677,7 @@ To compare event rules on completed moving-camera analytics without running
 perception again, replay the saved geometry with the event CLI.
 
 ```powershell
-& $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review
+& $python -m scripts.basketball_run --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review
 & $python -m evaluation.verify_video_run $result --event-export $newEvents
 ```
 
@@ -658,7 +695,7 @@ This can produce a shot review candidate when the earlier ball detections
 are missing. Scoreboard corroboration is a separate step.
 
 Recordings with a consistent score overlay can opt into team scoring with
-`--scoreboard-profile $profile` in `video_box_score.py`, or
+`--scoreboard-profile $profile` in `scripts/video_box_score.py`, or
 `--scoreboard $video $profile` in a moving-camera event replay. A shot must
 have rim evidence and a unique compatible score increase within four seconds.
 The team receives the points. The shooter stays unresolved in the review
@@ -694,7 +731,7 @@ appear in the review queue while the jersey identity remains unresolved.
 
 Add `--outside-rim-review-perception $perceptionCache` to a moving-camera
 event replay with `--rim-foreground-video` to review observed descents that
-stay outside the rim. With `video_box_score.py`, use `--outside-rim-review`
+stay outside the rim. With `scripts/video_box_score.py`, use `--outside-rim-review`
 with `--rim-foreground-recovery`. The experiment searches short gaps after
 an outside descent and replays possession with frozen player and nonplayer
 boxes. A recovered rebound can carry a temporary track and team. The
@@ -710,7 +747,7 @@ consensus before the rebound on the same uninterrupted track.
 
 ```powershell
 & $python -m adapters.scoreboard $calibrationVideo $profile $compiledProfile
-& $python basketball_run.py --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review --rim-foreground-video $video --scoreboard $video $compiledProfile
+& $python -m scripts.basketball_run --analytics $result/analytics --out $newEvents --moving-camera --sparse-rim-review --rim-foreground-video $video --scoreboard $video $compiledProfile
 ```
 
 The registration assumes that the camera mainly rotates in place. It uses
@@ -726,7 +763,7 @@ court and possession timeline. Supply the rim rectangle in native pixels
 for shot review and the original video for the annotated overlay.
 
 ```powershell
-& $python basketball_run.py --analytics $analytics --out $events --hoop $left $top $right $bottom --video $video
+& $python -m scripts.basketball_run --analytics $analytics --out $events --hoop $left $top $right $bottom --video $video
 ```
 
 The possession CSV distinguishes fresh control with a persistent or temporary
@@ -818,7 +855,7 @@ person proposals. It never overwrites the original runs. Keep recordings,
 reference CSVs, weights and results local. Use a new output directory.
 
 ```powershell
-python recovery_run.py --video 'data/raw_clips/training recording 2.mov' --run runs/unified_03 --out runs/recovery_review --proposals runs/player_proposals --labels data/annotations/recovery_people.csv --size 2880 1800 --review 610 669 --subject 'A#2'
+python -m scripts.recovery_run --video 'data/raw_clips/training recording 2.mov' --run runs/unified_03 --out runs/recovery_review --proposals runs/player_proposals --labels data/annotations/recovery_people.csv --size 2880 1800 --review 610 669 --subject 'A#2'
 ```
 
 The review interval and subject select scoring and rendering only. The local
@@ -829,7 +866,7 @@ and optionally full.json. Both map frame numbers to lists of native x1,y1,x2,y2,
 score rows. The regional detector centers a square on the median player location.
 The player_proposals module takes video, player cache, output folder, mode
 (region or full), first frame and last frame. Only use local model runs in an
-isolated offline environment. The optional recovery_gpu.py commands sam and vlm
+isolated offline environment. The optional scripts/recovery_gpu.py commands sam and vlm
 run in separate environments. See --help for arguments. Use --sam to include
 cached SAM proposals and --vlm to compare cached VLM readings. These GPU paths
 have mock tests only.

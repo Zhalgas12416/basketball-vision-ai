@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from basketball_run import BOX_FIELDS, CONTEXT_FIELDS, SHOT_FIELDS, box_scores
+from scripts.basketball_run import BOX_FIELDS, CONTEXT_FIELDS, SHOT_FIELDS, box_scores
 
 
 STAT_EVENT_TYPES = {

@@ -18,8 +18,8 @@ from identification.foreground_features import VARIANTS, extract
 from identification.role_classifier import features_for_rows, fit_role, score_role
 from identification.robust_team_prototypes import METHODS
 from identification.team_policy import predict_rows as predictions
-from team_data import sources, reference, load_rows
-from team_run import dump, peak_mib
+from scripts.team_data import sources, reference, load_rows
+from scripts.team_run import dump, peak_mib
 from visualization.team_generalization_debug import render
 
 SPEC = ("adaptive","hsv")

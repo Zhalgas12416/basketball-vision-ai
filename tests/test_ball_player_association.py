@@ -4,7 +4,7 @@ import numpy as np
 
 from events.ball_player_association import follow, optical, ranked
 from events.possession_temporal import infer
-from possession_evaluation import simulation, score
+from scripts.possession_evaluation import simulation, score
 
 
 class AssociationTests(unittest.TestCase):

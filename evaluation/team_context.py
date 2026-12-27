@@ -9,7 +9,7 @@ import numpy as np
 from adapters.multiscale import proposals
 from adapters.yolox import _network
 from evaluation.team_cache import prepare, digest, BASE, SHA256
-from team_run import dump
+from scripts.team_run import dump
 
 
 def extend(clips, audit, root, cache):

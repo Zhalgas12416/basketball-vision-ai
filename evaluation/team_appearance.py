@@ -10,7 +10,7 @@ import cv2
 from evaluation.team_cache import BASE, SHA256, digest
 from evaluation.team_role_improvement import frozen_inputs, scoring
 from identification.team_metrics import TEAMS
-from team_run import dump, export, peak_mib, policies, sweep
+from scripts.team_run import dump, export, peak_mib, policies, sweep
 
 
 CONTROL = "candidate"  # Adaptive torso, circular HSV, GMM, fixed role gate.

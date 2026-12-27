@@ -6,7 +6,7 @@ import numpy as np
 
 from events.ball_player_association import features
 from events.possession_temporal import infer
-from possession_evaluation import match, oracle, score
+from scripts.possession_evaluation import match, oracle, score
 
 CASES = (
     "random_gap",

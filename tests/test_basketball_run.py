@@ -6,7 +6,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, missed_pass_reviews, possession_rows, review_provenance, run
+from scripts.basketball_run import apply_context_reviews, apply_shot_reviews, box_scores, missed_pass_reviews, possession_rows, review_provenance, run
 
 
 class BasketballRunTests(unittest.TestCase):

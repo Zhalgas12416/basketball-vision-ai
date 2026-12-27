@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from time import perf_counter
 
-from benchmark_jerseys import prepare
+from scripts.benchmark_jerseys import prepare
 from configs import config as c
 from identification.jersey_ocr import load_smolvlm
 from identification.jersey_router import Policy, interruptions, route

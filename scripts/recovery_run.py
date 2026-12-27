@@ -13,8 +13,8 @@ from adapters.player_recovery import box, crop, recover, iou
 from configs import player_recovery as cfg
 from events.ball_player_association import sources
 from identification.recovery_jersey import build_reader
-from recovery_metrics import score
-from timeline_run import peak_memory, records, write_csv
+from scripts.recovery_metrics import score
+from scripts.timeline_run import peak_memory, records, write_csv
 
 
 def load(args):
@@ -111,7 +111,7 @@ def arguments():
 
 
 from identification.recovery_identity import resolve, contrast
-from recovery_metrics import impact
+from scripts.recovery_metrics import impact
 from visualization.player_tracking_debug import render
 
 

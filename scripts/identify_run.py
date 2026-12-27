@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from adapters.track_cache import read_tracks, write_tracks
-from analysis_run import frame_groups
+from scripts.analysis_run import frame_groups
 from configs import config
 from adapters.active_player import cues, decide, metric_court
 from adapters.player_cues import MotionSupport

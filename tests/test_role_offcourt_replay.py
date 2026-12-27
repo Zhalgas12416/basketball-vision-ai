@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from evaluation.role_offcourt_replay import replay
 from evaluation.team_cache import digest
-from team_run import dump
+from scripts.team_run import dump
 
 
 class OffcourtReplayTest(unittest.TestCase):

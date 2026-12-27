@@ -4,7 +4,7 @@ from unittest.mock import patch
 import numpy as np
 
 from identification.kit_identity import refine
-from kit_run import evaluate
+from scripts.kit_run import evaluate
 
 
 def observation(i, track="t", jersey=None):

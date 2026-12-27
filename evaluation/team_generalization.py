@@ -15,8 +15,8 @@ from evaluation.team_cache import METHODS, prepare, digest
 from evaluation.team_context import extend
 from evaluation.team_statistics import agreement, grouped, match, metrics, reason, ratio
 from identification.team_metrics import TEAMS
-from team_data import load_rows, reference
-from team_run import dump, export, peak_mib, sweep
+from scripts.team_data import load_rows, reference
+from scripts.team_run import dump, export, peak_mib, sweep
 from visualization.team_generalization_debug import render
 
 

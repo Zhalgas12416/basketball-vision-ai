@@ -5,8 +5,8 @@ from pathlib import Path
 
 from evaluation.team_generalization import parquet
 from identification.team_policy import apply_policy
-from team_data import sources, load_rows
-from team_run import export
+from scripts.team_data import sources, load_rows
+from scripts.team_run import export
 
 
 def run(manifest,policy_file,out,tracks=None):

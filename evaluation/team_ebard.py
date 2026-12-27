@@ -17,7 +17,7 @@ from evaluation.team_appearance import CONTROL, HARD_SKIN, SAME_CROP, variants
 from evaluation.team_cache import digest
 from identification.team_metrics import evaluate
 from identification.uniform_features import extract, swatch
-from team_run import dump, sweep
+from scripts.team_run import dump, sweep
 
 
 SOURCE = "https://huggingface.co/datasets/GabrieleGiudici/E-BARD-TeamAttribution"

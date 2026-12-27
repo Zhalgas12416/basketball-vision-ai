@@ -8,10 +8,10 @@ import numpy as np
 from visualization.jersey_quality import save_sheet, tile
 
 from adapters.track_cache import read_tracks
-from benchmark_jerseys import fallback, parse, prepare, score, switches
+from scripts.benchmark_jerseys import fallback, parse, prepare, score, switches
 from identification.jersey_quality import assess
 from identification.jersey_variants import features, foreground
-from measure_jersey_quality import READERS, VARIANTS, arguments
+from scripts.measure_jersey_quality import READERS, VARIANTS, arguments
 
 CATEGORIES = ("readable", "partial", "unreadable", "number-not-visible")
 

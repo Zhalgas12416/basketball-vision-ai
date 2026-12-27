@@ -19,6 +19,8 @@ from visualization.review import save_overlay
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    evaluation = commands.add_parser("evaluate", help="Replay frozen multi-game role and team benchmarks")
+    evaluation.add_argument("--config", type=Path, default=Path("configs/multigame.json"))
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
     commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
     check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
@@ -122,7 +124,7 @@ def read_json(path):
 
 def execute(args, out):
     if args.command == "identify":
-        from identify_run import identify
+        from scripts.identify_run import identify
         return identify(args.run, out, templates=args.templates, smolvlm=args.smolvlm,
                         native=args.native, region=args.region, single_tile=args.single_tile,
                         quality_filter=args.quality_filter, fallback_smolvlm=args.fallback_smolvlm,
@@ -134,7 +136,7 @@ def execute(args, out):
         return retrack_players(args.run, out, args.player_gap, appearance=args.appearance)
 
     if args.command == "analyze":
-        from analysis_run import analyze
+        from scripts.analysis_run import analyze
         return analyze(args.run, args.ball_run, set(args.exclude_tracks), out)
 
     if args.command == "reference":
@@ -282,6 +284,13 @@ def execute(args, out):
 def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
+    if args.command == "evaluate":
+        from evaluation.multigame import run as evaluate
+        try:
+            evaluate(args.config)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            parser.error(str(exc))
+        return
     if args.command == "sam-check":
         from adapters.sam3_local_adapter import check_runtime
         try:

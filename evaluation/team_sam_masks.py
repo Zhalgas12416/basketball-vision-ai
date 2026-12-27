@@ -113,7 +113,7 @@ def score_masks():
     from identification.team_prototypes import classify
     from identification.uniform_features import extract
     from identification.team_metrics import evaluate
-    from team_data import load_rows, annotate, reference
+    from scripts.team_data import load_rows, annotate, reference
 
     subset = load_subset()
     source = {clip: {fid: (t, Path("runs/team_cache_01") / clip / f"{fid}.png", cal)

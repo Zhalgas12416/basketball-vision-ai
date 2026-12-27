@@ -16,7 +16,7 @@ from adapters.base_tracker import Observation
 from adapters.player_cues import MotionSupport
 from evaluation.team_cache import digest
 from identification.role_classifier import role_features, score_role
-from team_run import dump
+from scripts.team_run import dump
 
 
 SOURCE = "https://huggingface.co/datasets/GabrieleGiudici/E-BARD-detection"

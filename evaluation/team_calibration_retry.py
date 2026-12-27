@@ -11,7 +11,7 @@ from evaluation.team_cache import digest
 from evaluation.team_role_improvement import frozen_inputs, scoring
 from identification import team_calibration
 from identification.team_policy import apply_policy
-from team_run import dump
+from scripts.team_run import dump
 
 
 ROW_KEY = ("clip_id", "frame_id", "temp_track_id", "box", "timestamp_s", "calibration")

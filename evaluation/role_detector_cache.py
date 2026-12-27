@@ -23,7 +23,7 @@ from evaluation.role_gate_validation import split_games
 from evaluation.team_cache import digest
 from evaluation.team_statistics import match
 from identification.role_classifier import role_features
-from team_run import dump
+from scripts.team_run import dump
 
 
 MATCH_IOU = .50

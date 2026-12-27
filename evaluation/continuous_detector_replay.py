@@ -18,7 +18,7 @@ from adapters.yolox import SHA256, _network
 from evaluation.role_detector_expansion import additions
 from evaluation.team_cache import digest
 from evaluation.team_statistics import match
-from team_run import dump
+from scripts.team_run import dump
 
 
 STRONG = .50

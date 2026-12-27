@@ -7,10 +7,10 @@ from statistics import median
 
 import numpy as np
 
-from benchmark_jerseys import parse, prepare, switches
+from scripts.benchmark_jerseys import parse, prepare, switches
 from configs import config as c
 from identification.jersey_router import evidence, interruptions, route
-from run_jersey_routing import arguments, policies
+from scripts.run_jersey_routing import arguments, policies
 
 
 def sweeps():

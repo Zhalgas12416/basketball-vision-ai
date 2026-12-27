@@ -16,7 +16,7 @@ from adapters.player_cues import MotionSupport
 from evaluation.role_ebard import frames_from_archive, read_frame
 from evaluation.team_cache import digest
 from identification.role_classifier import fit_role, role_features, score_role
-from team_run import dump
+from scripts.team_run import dump
 
 
 MARGIN = .03

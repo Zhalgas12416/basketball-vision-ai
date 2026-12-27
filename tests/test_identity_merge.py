@@ -1,6 +1,6 @@
 import unittest
 
-from identity_merge import reconcile
+from scripts.identity_merge import reconcile
 
 
 def row(frame, track, identity=None, box=(12, 20, 52, 120), vote=False):

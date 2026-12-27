@@ -1,7 +1,7 @@
 import unittest
 
 from adapters.base_tracker import Observation
-from recovery_metrics import _replay, score
+from scripts.recovery_metrics import _replay, score
 
 
 def ref(i, subject="A#7", x=0):

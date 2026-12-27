@@ -6,8 +6,8 @@ from PIL import Image, ImageFilter
 
 from identification.jersey_quality import assess
 from identification.jersey_variants import variant
-from measure_jersey_quality import predict
-from score_jersey_quality import classification, cut, overlap, rank
+from scripts.measure_jersey_quality import predict
+from scripts.score_jersey_quality import classification, cut, overlap, rank
 
 
 class QualityTests(unittest.TestCase):

@@ -16,14 +16,14 @@ import pyarrow.parquet as pq
 
 from adapters.base_tracker import Observation
 from adapters.player_recovery import iou
-from analysis_run import aligned_frames, frame_groups
+from scripts.analysis_run import aligned_frames, frame_groups
 from configs import trajectory as cfg
 from events.possession import possessions
 from geometry.calibration import fit_calibration
 from geometry.court_homography import foot_points, project_points
 from geometry.trajectory import reconstruct
 from identification.lower_leg_role import lower_leg_vetoes
-from trajectory_evaluation import evaluate, synthetic
+from scripts.trajectory_evaluation import evaluate, synthetic
 
 
 def finite(x):
@@ -525,7 +525,7 @@ if __name__ == "__main__":
     player_source = parser.add_mutually_exclusive_group(required=True)
     player_source.add_argument("--players", type=Path)
     player_source.add_argument("--experimental-players", type=Path,
-                               help="experimental_pipeline.py result directory with role and optional jersey IDs")
+                               help="scripts/experimental_pipeline.py result directory with role and optional jersey IDs")
     for arg in ("ball", "out", "labels", "landmarks", "roles", "video"):
         parser.add_argument("--"+arg, type=Path, required=arg in ("ball", "out", "labels"))
     parser.add_argument("--role-reference", type=Path,

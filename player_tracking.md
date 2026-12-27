@@ -30,8 +30,8 @@ subject empty for independent stills. Split disjoint intervals or give them
 distinct subjects. Keep inputs and outputs under ignored runs/.
 
 ```powershell
-python player_benchmark.py runs/sample runs/sample/labels.csv --height .12 .38
-python player_benchmark.py runs/sample runs/sample/labels.csv --height .12 .38 --cached
+python -m scripts.player_benchmark runs/sample runs/sample/labels.csv --height .12 .38
+python -m scripts.player_benchmark runs/sample runs/sample/labels.csv --height .12 .38 --cached
 ```
 
 The first command saves proposal JSON next to each image. The second reuses

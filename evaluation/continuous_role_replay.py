@@ -17,8 +17,8 @@ from evaluation.team_statistics import match
 from identification.role_classifier import role_features, score_role
 from identification.role_forest import forest_score, load_forest
 from identification.role_texture import texture_features
-from team_data import records
-from team_run import dump
+from scripts.team_data import records
+from scripts.team_run import dump
 
 
 def observations(run, first, last):

@@ -4,7 +4,7 @@ import unittest
 
 from configs import config
 from identification.jersey_router import Evidence, Policy, interruptions, route
-from score_jersey_routing import bootstrap, frontier
+from scripts.score_jersey_routing import bootstrap, frontier
 
 
 class RoutingTests(unittest.TestCase):

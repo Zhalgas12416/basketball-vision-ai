@@ -20,7 +20,7 @@ from evaluation.team_cache import digest
 from identification.role_classifier import role_features
 from identification.role_forest import load_forest
 from identification.role_texture import texture_features
-from team_run import dump
+from scripts.team_run import dump
 
 
 PLAYER_CLASSES = {"player", "player-in-possession", "player-jump-shot", "player-layup-dunk", "player-shot-block"}

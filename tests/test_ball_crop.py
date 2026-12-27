@@ -83,7 +83,7 @@ class CropTests(unittest.TestCase):
         self.assertGreater(other.plan(chunk)[0].ball_roi[0], 0)
 
     def test_coverage_uses_exclusive_edges_and_skips_confirmed_absence(self):
-        import benchmark_stills
+        from scripts import benchmark_stills
         folder = Path(self.enterContext(TemporaryDirectory()))
         trace, labels = folder / "trace.csv", folder / "labels.csv"
         trace.write_text("frame_id,left,top,right,bottom\n1,100,20,300,220\n2,200,20,400,220\n")

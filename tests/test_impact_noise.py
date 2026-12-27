@@ -4,7 +4,7 @@ import unittest
 
 from evaluation.impact_noise import measure, perturb
 from events.ball_player_association import features
-from possession_evaluation import simulation
+from scripts.possession_evaluation import simulation
 
 
 class ImpactNoiseTests(unittest.TestCase):

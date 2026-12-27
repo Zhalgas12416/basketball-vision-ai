@@ -6,7 +6,7 @@ from PIL import Image
 
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
-from experimental_pipeline import evidence, jersey_stage, run
+from scripts.experimental_pipeline import evidence, jersey_stage, run
 
 
 class ExperimentalPipelineTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class ExperimentalPipelineTest(unittest.TestCase):
             dict(base, team="AMBIGUOUS", temp_track_id="D1", calibration=False),
             dict(base, team="A", temp_track_id="D2", calibration=True),
         ]
-        with patch("experimental_pipeline.build_reader") as build:
+        with patch("scripts.experimental_pipeline.build_reader") as build:
             result = jersey_stage(rows, [frame])
         build.return_value.assert_not_called()
         self.assertEqual(result["reader_calls"], 0)
@@ -47,7 +47,7 @@ class ExperimentalPipelineTest(unittest.TestCase):
         rows = [dict(clip_id="clip", frame_id=f.frame_id, timestamp_s=f.timestamp_s,
                      box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98,
                      team="A", temp_track_id="D1", calibration=False) for f in frames]
-        with patch("experimental_pipeline.build_reader") as build:
+        with patch("scripts.experimental_pipeline.build_reader") as build:
             build.return_value.return_value = dict(number="15", confidence=.95)
             default_rows = [dict(row) for row in rows]
             dense_rows = [dict(row) for row in rows]
@@ -61,7 +61,7 @@ class ExperimentalPipelineTest(unittest.TestCase):
         base = dict(clip_id="clip", frame_id=4, timestamp_s=2., team="A", calibration=False,
                     box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98)
         rows = [dict(base, temp_track_id="D1"), dict(base, temp_track_id="D2")]
-        with patch("experimental_pipeline.build_reader") as dark, patch("experimental_pipeline.read_light") as light:
+        with patch("scripts.experimental_pipeline.build_reader") as dark, patch("scripts.experimental_pipeline.read_light") as light:
             dark.return_value.side_effect = [dict(number="15", confidence=.9), dict(number=None, confidence=0.)]
             light.return_value = ("4", .94, .2)
             jersey_stage(rows, [frame], guarded_readers=True)
@@ -74,7 +74,7 @@ class ExperimentalPipelineTest(unittest.TestCase):
         rows = [dict(clip_id="clip", frame_id=f.frame_id, timestamp_s=f.timestamp_s,
                      box=(5, 5, 50, 98), x1=5, y1=5, x2=50, y2=98,
                      team="B", temp_track_id="D1", calibration=False) for f in frames]
-        with patch("experimental_pipeline.build_reader") as dark, patch("experimental_pipeline.read_light") as light:
+        with patch("scripts.experimental_pipeline.build_reader") as dark, patch("scripts.experimental_pipeline.read_light") as light:
             dark.return_value.side_effect = [dict(number=None, confidence=0.), dict(number="11", confidence=.93)]
             light.return_value = ("4", .94, .2)
             audit = jersey_stage(rows, frames, read_spacing=.06, guarded_readers=True, light_read_spacing=.03)

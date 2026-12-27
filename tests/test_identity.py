@@ -18,7 +18,7 @@ from adapters.track_cache import read_tracks, write_tracks
 from adapters.video import VideoFrame
 from identification.jersey_ocr import load_smolvlm, match_template, number, torso, vote
 from identification.track_stitcher import segment, split_track, stitch
-from identify_run import check_still
+from scripts.identify_run import check_still
 from main import main
 from visualization.review import read_review, review_file
 
@@ -159,8 +159,8 @@ class IdentityRunTests(unittest.TestCase):
         self.assertTrue(all(f["players"][0]["id"] == "B#00" for f in review["frames"]))
 
     def test_hybrid_preserves_templates_and_skips_low_detail(self):
-        with patch("identify_run.load_smolvlm", return_value=self.fail), \
-                patch("identify_run.assess", return_value=(0., "low_detail")):
+        with patch("scripts.identify_run.load_smolvlm", return_value=self.fail), \
+                patch("scripts.identify_run.assess", return_value=(0., "low_detail")):
             main(["identify", str(self.run), "--templates", str(self.templates),
                   "--fallback-smolvlm", "model", "--quality-filter", "--out", str(self.out)])
         stats = json.loads((self.out / "summary.json").read_text())
@@ -168,8 +168,8 @@ class IdentityRunTests(unittest.TestCase):
         self.assertEqual(stats["reader"], "hybrid")
 
     def test_hybrid_rejects_unknown_number(self):
-        with patch("identify_run.load_smolvlm", return_value=lambda batch: ["10"]*len(batch)), \
-                patch("identify_run.match_template", return_value=(None, .2)):
+        with patch("scripts.identify_run.load_smolvlm", return_value=lambda batch: ["10"]*len(batch)), \
+                patch("scripts.identify_run.match_template", return_value=(None, .2)):
             main(["identify", str(self.run), "--templates", str(self.templates),
                   "--fallback-smolvlm", "model", "--out", str(self.out)])
         stats = json.loads((self.out / "summary.json").read_text())
@@ -177,8 +177,8 @@ class IdentityRunTests(unittest.TestCase):
         self.assertEqual(stats["number_reads"], 0)
 
     def test_activity_gate_preserves_tracks_and_skips_model_inputs(self):
-        with patch("identify_run.load_smolvlm", return_value=lambda batch: self.fail("unexpected OCR")), \
-                patch("identify_run.decide", return_value=(.01, False, "low_activity_score")):
+        with patch("scripts.identify_run.load_smolvlm", return_value=lambda batch: self.fail("unexpected OCR")), \
+                patch("scripts.identify_run.decide", return_value=(.01, False, "low_activity_score")):
             main(["identify", str(self.run), "--smolvlm", "model", "--active-filter", "filter",
                   "--out", str(self.out)])
         stats = json.loads((self.out / "summary.json").read_text())
@@ -187,7 +187,7 @@ class IdentityRunTests(unittest.TestCase):
         self.assertTrue((self.out / "active_players.jsonl").is_file())
 
     def test_model_batches_and_unknowns(self):
-        with patch("identify_run.load_smolvlm", return_value=lambda batch: [
+        with patch("scripts.identify_run.load_smolvlm", return_value=lambda batch: [
                 "7" if np.asarray(image).mean() > 128 else None for image in batch]):
             main(["identify", str(self.run), "--smolvlm", "model", "--out", str(self.out)])
         stats = json.loads((self.out / "summary.json").read_text())

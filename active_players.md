@@ -38,7 +38,7 @@ because the interval sampler can select a later crop instead.
 
 Use the PNG, times.json, proposal JSON and CSV layout in player_tracking.md.
 Use a separate folder per sequence and assign player, other or ignore in the
-role column. Run `python active_benchmark.py runs/sample runs/sample/roles.csv`.
+role column. Run `python -m scripts.active_benchmark runs/sample runs/sample/roles.csv`.
 The benchmark uses tiled proposals, rejoining, appearance matching and the
 same JPEG preview scale as identify. It measures retention conditional on
 a box match. It cannot count detector misses as recovered people.

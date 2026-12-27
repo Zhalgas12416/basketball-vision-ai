@@ -31,7 +31,7 @@ from identification.role_classifier import role_features
 from identification.role_texture import texture_features
 from identification.team_policy import apply_prepared_policy
 from identification.uniform_features import extract, swatch
-from team_run import dump
+from scripts.team_run import dump
 
 
 TEAMS = ("A", "B")

@@ -15,13 +15,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from adapters.video import iter_frames, read_reference
-from basketball_run import run as export_events
+from scripts.basketball_run import run as export_events
 from configs import config, trajectory as cfg
-from experimental_pipeline import run as perceive
+from scripts.experimental_pipeline import run as perceive
 from geometry.calibration import fit_calibration
 from geometry.moving_camera import load_camera_timeline
 from geometry.trajectory import reconstruct
-from timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
+from scripts.timeline_run import arrays, assemble, join_experimental, peak_memory, write_csv
 
 
 def rim_ball_fallback(sequence, camera, video):

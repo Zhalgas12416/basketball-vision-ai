@@ -5,7 +5,7 @@ The original tracks remain the baseline. For other kits, use the existing team
 classifier and jersey pipeline until a suitable profile has been validated.
 
 ```powershell
-.\.venv\Scripts\python.exe kit_run.py --video "local.mov" --timeline runs/unified/timeline.parquet --tracks runs/recovery/player_tracks_improved.parquet --size 2880 1800 --out runs/kit_new
+.\.venv\Scripts\python.exe -m scripts.kit_run --video "local.mov" --timeline runs/unified/timeline.parquet --tracks runs/recovery/player_tracks_improved.parquet --size 2880 1800 --out runs/kit_new
 ```
 
 Supply --roles with the clip role CSV to exclude marked officials. Optional

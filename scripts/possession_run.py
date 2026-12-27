@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 
 from configs import possession as c
 from events.ball_player_association import features, ranked, visual
-from timeline_run import controls, calibration, join, peak_memory, records, write_csv
+from scripts.timeline_run import controls, calibration, join, peak_memory, records, write_csv
 
 
 def load(args):
@@ -62,7 +62,7 @@ def arguments():
 
 
 def export(frames, output, labels, args):
-    from possession_evaluation import match
+    from scripts.possession_evaluation import match
     rows, groups, failures = [], [], []
     last = state_start = previous = None
     links = {}
@@ -131,7 +131,7 @@ def export(frames, output, labels, args):
 def main(args):
     import cv2
     from events.possession_temporal import infer
-    from possession_evaluation import compare, score
+    from scripts.possession_evaluation import compare, score
     from visualization.possession_debug import plots, render
     cv2.setNumThreads(1)
     start = perf_counter()

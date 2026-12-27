@@ -11,7 +11,7 @@ from PIL import Image
 from adapters.base_tracker import Observation
 from adapters.video import VideoFrame
 from identification.lower_leg_role import lower_leg_vetoes
-from timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, reference_role_vetoes, write_csv
+from scripts.timeline_run import arrays, assemble, controls, join, join_experimental, reconstruct, reference_role_vetoes, write_csv
 
 
 def frame(i, visible=True):
@@ -59,7 +59,7 @@ class TimelineTests(unittest.TestCase):
 
     def test_identity_misalignment_and_duplicate(self):
         model = {"reference": {"frame_id": 0, "region": [0, 0, 1, 1]}}
-        with TemporaryDirectory() as folder, patch("timeline_run.aligned_frames", return_value=[frame(0)]):
+        with TemporaryDirectory() as folder, patch("scripts.timeline_run.aligned_frames", return_value=[frame(0)]):
             path = Path(folder)
             for count, msg in [(1, "misaligned"), (2, "Non-unique")]:
                 (path/"identities.csv").write_text(
@@ -71,7 +71,7 @@ class TimelineTests(unittest.TestCase):
         ref = {"clip_id": "clip", "frame_id": 0, "image_size": [120, 120],
                "region": [0, 0, 120, 120], "units": "test"}
         model = {"reference": ref, "image_to_court": np.eye(3)}
-        with TemporaryDirectory() as folder, patch("timeline_run.frame_groups", return_value=[frame(0)]):
+        with TemporaryDirectory() as folder, patch("scripts.timeline_run.frame_groups", return_value=[frame(0)]):
             path = Path(folder)
             metadata = dict(frame_id=0, timestamp_s=0., width=120, height=120)
             pq.write_table(pa.Table.from_pylist([metadata]), path/"frames.parquet")
@@ -86,7 +86,7 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(teams, {"A#8": "A"})
             self.assertEqual((players[0]["X"], players[0]["Y"]), (30., 110.))
 
-            with patch("timeline_run.lower_leg_vetoes", return_value={(0, "D1")}):
+            with patch("scripts.timeline_run.lower_leg_vetoes", return_value={(0, "D1")}):
                 gated, positions, _ = join_experimental(path, path, model, role_video=path)
             self.assertEqual(gated[0][0][0].label, "referee")
             self.assertEqual(positions, [dict(players[0], possession_role_veto=True)])
@@ -128,7 +128,7 @@ class TimelineTests(unittest.TestCase):
         duplicate = dict(one, temp_track_id="D8")
         far = dict(temp_track_id="A#8", box=(75, 10, 110, 110))
         rows = {0: [one, far], 1: [one, duplicate]}
-        with TemporaryDirectory() as folder, patch("timeline_run.frame_groups", return_value=seq):
+        with TemporaryDirectory() as folder, patch("scripts.timeline_run.frame_groups", return_value=seq):
             cache = Path(folder)
             roles = cache/"roles.csv"
             roles.write_text("clip_id,temp_track_id,first,last,role\nclip,A#8,0,1,referee\n")

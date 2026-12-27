@@ -13,7 +13,7 @@ from evaluation.role_gate_validation import baseline_scores, fit_variants
 from evaluation.team_cache import digest
 from identification.role_classifier import GEOMETRY_DIM, fit_role, score_role
 from identification.role_forest import forest_score, load_forest
-from team_run import dump
+from scripts.team_run import dump
 
 
 PENALTIES = (.002, .01, .03, .10)

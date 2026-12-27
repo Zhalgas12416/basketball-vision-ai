@@ -148,7 +148,7 @@ def score(frames, output, labels):
 
 def simulation(case):
     from adapters.base_tracker import Observation
-    from timeline_run import controls
+    from scripts.timeline_run import controls
     sequence, frames, labels = [], [], {}
     rng = np.random.default_rng(91)
     for i in range(90):

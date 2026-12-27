@@ -8,13 +8,13 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from basketball_run import run as export_events
+from scripts.basketball_run import run as export_events
 from configs import trajectory as config
 from evaluation.event_replay import evaluate
 from evaluation.verify_video_run import check_autonomous_export
 from geometry.moving_camera import load_camera_timeline
 from geometry.trajectory import reconstruct
-from timeline_run import arrays, assemble, join_experimental
+from scripts.timeline_run import arrays, assemble, join_experimental
 
 
 def schedule(eligible, hits, stride, phase, radius):

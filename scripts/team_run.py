@@ -17,7 +17,7 @@ from identification.team_prototypes import baseline, classify
 from identification.team_temporal import Temporal
 from identification.team_stress import stresses
 from identification.uniform_features import REGIONS, SPACES
-from team_data import annotate, load_rows, reference, sources
+from scripts.team_data import annotate, load_rows, reference, sources
 from visualization.team_debug import render
 
 

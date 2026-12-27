@@ -3,7 +3,7 @@
 Run from the project root with the existing Python 3.12 environment. Each output directory must be new.
 
 ```powershell
-& .\.venv\Scripts\python.exe team_run.py runs/game_eval/team_frames.csv --labels runs/game_eval/team_labels.csv --out runs/teams_replay --benchmark --render
+& .\.venv\Scripts\python.exe -m scripts.team_run runs/game_eval/team_frames.csv --labels runs/game_eval/team_labels.csv --out runs/teams_replay --benchmark --render
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -q
 ```
 
@@ -79,7 +79,7 @@ YOLOX runs on the native frame through the repository's full-frame adapter. The 
 
 Selection uses leave-one-game-out scores on the eight development games and full development fits on calibration. A candidate must retain every player accepted by the incumbent in both cohorts with a score margin of 0.02 and reject at least one more referee in calibration. Among eligible candidates, the script ranks calibration rejection first and development rejection second. It records the model and threshold before final replay. Read `changed_rows.json` for each changed proposal and `result.json` for the confusion counts and per-game results.
 
-When the texture forest clears the final player-retention check and removes extra referees, the replay writes an opt-in `guarded_policy.json`. Use it with `team_policy_run.py MANIFEST --policy POLICY --out DIRECTORY`. The forest runs after team prototype fitting and temporal voting. It can withhold a team label using role features and crop texture. Keep the experimental policy file and replay outputs local.
+When the texture forest clears the final player-retention check and removes extra referees, the replay writes an opt-in `guarded_policy.json`. Use it with `scripts/team_policy_run.py MANIFEST --policy POLICY --out DIRECTORY`. The forest runs after team prototype fitting and temporal voting. It can withhold a team label using role features and crop texture. Keep the experimental policy file and replay outputs local.
 
 ## Off-court role ablation
 
@@ -102,7 +102,7 @@ Replay the frozen calibration experiment with the previously validated detector 
 	& .\.venv\Scripts\python.exe -B -m evaluation.team_calibration_retry --policy $detectorGuard --frozen $frozenCalibration --out $results
 ```
 
-The replay exports the opt-in policy, exact changed rows, and per-game counts for both historical splits. Use the exported policy with `team_policy_run.py`. Check the first assignment time in seconds alongside coverage. Four sampled timestamps can span many seconds in a sparse replay. The existing initialization path still uses the flagged calibration observations offline when that fit succeeds.
+The replay exports the opt-in policy, exact changed rows, and per-game counts for both historical splits. Use the exported policy with `scripts/team_policy_run.py`. Check the first assignment time in seconds alongside coverage. Four sampled timestamps can span many seconds in a sparse replay. The existing initialization path still uses the flagged calibration observations offline when that fit succeeds.
 
 ## Team and role evaluation on the same E-BARD detector boxes
 
@@ -201,7 +201,7 @@ Player action categories count as players. The evaluator matches YOLOX proposals
 Use the locally generated `team-role-calibration-retry.json` from the detector guard and calibration replay as the policy file. The runner uses one CPU full-frame detector pass and one frame-local feature extraction pass. It emits native tracks and a separate team timeline. Existing production commands keep their defaults.
 
 ```powershell
-	& .\.venv\Scripts\python.exe -B experimental_pipeline.py $video $policy $results --start 7 --end 12 --calibration-seconds 0.8 --jerseys --render
+	& .\.venv\Scripts\python.exe -B -m scripts.experimental_pipeline $video $policy $results --start 7 --end 12 --calibration-seconds 0.8 --jerseys --render
 ```
 
 Use a new result directory. The calibration window is measured from the first selected frame. The exported team labels in that window are calibration evidence. They can use the whole calibration window. The MP4 preview uses a constant frame rate based on the median frame interval. The Parquet files retain the original presentation times.

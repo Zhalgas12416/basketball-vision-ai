@@ -25,7 +25,7 @@ from identification.role_forest import forest_score, load_forest
 from identification.role_texture import texture_features
 from identification.team_clustering import distances
 from identification.team_policy import abstain_team_assignments, predict_rows
-from team_run import dump
+from scripts.team_run import dump
 
 
 CONFIDENCE = (.25, .35, .45, .50, .60, .70)

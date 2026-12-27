@@ -12,8 +12,8 @@ import pyarrow.parquet as pq
 from adapters.base_tracker import Observation
 from adapters.track_cache import write_tracks
 from adapters.video import VideoFrame
-from basketball_run import run as events
-from video_box_score import export_timeline, rim_ball_fallback
+from scripts.basketball_run import run as events
+from scripts.video_box_score import export_timeline, rim_ball_fallback
 
 
 class VideoBoxScoreTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class VideoBoxScoreTests(unittest.TestCase):
                                     (1100, 680, 1120, 700), "fallback", .8)]
             return detect
 
-        with patch("video_box_score.iter_frames", return_value=iter(frames)),              patch("adapters.basketball_yolox.load_specialist", side_effect=load):
+        with patch("scripts.video_box_score.iter_frames", return_value=iter(frames)),              patch("adapters.basketball_yolox.load_specialist", side_effect=load):
             counts = rim_ball_fallback(sequence, camera, Path("source.mp4"))
         self.assertEqual(counts, {"calls": 1, "boxes": 1})
         self.assertEqual([ball.source for _, ball in sequence], ["yolox", "fallback", "missing"])

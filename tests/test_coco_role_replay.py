@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from evaluation.coco_role_replay import game_name, load_references
-from team_run import dump
+from scripts.team_run import dump
 
 
 class CocoRoleReplayTest(unittest.TestCase):

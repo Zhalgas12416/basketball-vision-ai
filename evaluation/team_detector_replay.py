@@ -19,7 +19,7 @@ from identification.role_classifier import score_role
 from identification.role_forest import forest_score, load_forest
 from identification.team_policy import abstain_team_assignments, predict_rows
 from identification.uniform_features import extract, swatch
-from team_run import dump
+from scripts.team_run import dump
 
 
 TEAMS = ("A", "B")

@@ -2,7 +2,7 @@ import unittest
 
 from events.possession_temporal import infer
 from events.ball_player_association import features
-from possession_evaluation import simulation, score
+from scripts.possession_evaluation import simulation, score
 
 
 class TestContinuity(unittest.TestCase):

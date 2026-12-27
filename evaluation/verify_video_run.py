@@ -10,7 +10,7 @@ from pathlib import Path
 import av
 import pyarrow.parquet as pq
 
-from basketball_run import box_scores, evidence_playback, review_provenance, review_queue
+from scripts.basketball_run import box_scores, evidence_playback, review_provenance, review_queue
 
 
 def source_frames(video, start, end):

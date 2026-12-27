@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "expected_counts_sha256": "3027883e8fc1c67d7e1c720f86ce07d16b980844923b848dbb6981da30647907",
+  "root": "~/Documents/Codex/2026-12-21/https-chatgpt-com-share-6b28b92a-ff18",
+  "output": "runs/multigame",
+  "policy": "outputs/team-role-detector-referee-guard.json",
+  "proposals": "work/detector-role/final.jsonl",
+  "detection": "work/ebard/detection.zip",
+  "teams": "work/ebard/team-attribution.zip",
+  "roles": "work/public-coco-role-test",
+  "sha256": {
+    "policy": "d812689980c16348c5efe948a9f20aae528d588b8ef7cd556dd8e7d032b73b18",
+    "proposals": "5b5fa4dee58f1224371487ab0941e71da476d3c2a27b39c114c94a4c7e1d154c",
+    "manifest": "68147ff29a08e0c11659c0169e48fdec4105ed1108b9624c4ca97541098c5861",
+    "detection": "4b0a5ef8fd25565714e6b36a7020bc68b1cc2765afdc82a3b3d7a099e5c2ab81",
+    "teams": "f25c2bb8d8527992e68fc952d840f6c379b4ce24412d0dd764bdcc9c95134be7",
+    "annotations": "ef7ba692b0a5515b117120cc4dbc4260de92db6aa34b33756570a3438eb06554",
+    "images": "51eb8a1bf5f2e4bff401dc516c6f595429c9699965b980888888e6c7edd8fb02"
+  }
+}

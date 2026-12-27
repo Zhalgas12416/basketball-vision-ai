@@ -15,7 +15,7 @@ from adapters.player_cues import MotionSupport
 from configs import config
 from evaluation.team_statistics import match
 from identification.role_classifier import VARIANTS, role_features, fit_role, score_role
-from team_data import sources, reference, proposals
+from scripts.team_data import sources, reference, proposals
 
 DEFAULT_THRESHOLD = .5
 

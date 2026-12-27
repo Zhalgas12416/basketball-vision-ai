@@ -24,7 +24,7 @@ from identification.team_calibration import classify_with_calibration_retry
 from identification.team_policy import abstain_team_assignments
 from identification.team_prototypes import classify
 from identification.uniform_features import swatch
-from team_run import dump
+from scripts.team_run import dump
 
 
 TEAMS = ("A", "B")

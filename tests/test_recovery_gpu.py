@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 from adapters.base_tracker import Observation
 from adapters.track_cache import read_tracks
 from adapters.video import VideoFrame
-from recovery_gpu import run_sam, run_vlm
+from scripts.recovery_gpu import run_sam, run_vlm
 
 
 class TestOfflinePasses(unittest.TestCase):
@@ -35,8 +35,8 @@ class TestOfflinePasses(unittest.TestCase):
             for f in frames:
                 rows = [Observation(clip, 1, 1/30, "player", (10, 10, 70, 140), "sam", .8)]
                 yield f, rows if f.frame_id == 1 else []
-        with patch("recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
-                patch("recovery_gpu.track_sam", side_effect=fake):
+        with patch("scripts.recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
+                patch("scripts.recovery_gpu.track_sam", side_effect=fake):
             run_sam(self.args, {})
         self.assertEqual(json.loads((self.args.out/"sam.json").read_text()),
                          {"1": [[10, 10, 70, 140, .8]], "2": []})
@@ -46,14 +46,14 @@ class TestOfflinePasses(unittest.TestCase):
         rows = [self.row, dict(self.row, temp_track_id="D2", provenance="PREDICTED"),
                 dict(self.row, temp_track_id="D3", x2=17)]
         pq.write_table(pa.Table.from_pylist(rows), self.args.tracks)
-        with patch("recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
-                patch("recovery_gpu.load_smolvlm", return_value=lambda images:["01"]*len(images)):
+        with patch("scripts.recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
+                patch("scripts.recovery_gpu.load_smolvlm", return_value=lambda images:["01"]*len(images)):
             run_vlm(self.args, {})
         with (self.args.out/"vlm.csv").open() as f:
             self.assertEqual(list(csv.reader(f))[1:], [["1","D1","01"], ["1","D3",""]])
 
     def test_reject_time_mismatch(self):
         pq.write_table(pa.Table.from_pylist([dict(self.row,timestamp_s=2.)]), self.args.tracks)
-        with patch("recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
-                patch("recovery_gpu.load_smolvlm"), self.assertRaisesRegex(ValueError, "timestamp"):
+        with patch("scripts.recovery_gpu.iter_frames", return_value=(f for f in self.frames)), \
+                patch("scripts.recovery_gpu.load_smolvlm"), self.assertRaisesRegex(ValueError, "timestamp"):
             run_vlm(self.args, {})

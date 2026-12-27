@@ -14,7 +14,7 @@ from adapters.ball_evaluation import evaluate_ball
 from adapters.ball_recovery import recover_ball
 from adapters.base_tracker import Observation
 from adapters.track_cache import read_tracks, write_tracks
-from benchmark_stills import CACHED, FULL, LABELS, STILLS, save_dynamic_review, score
+from scripts.benchmark_stills import CACHED, FULL, LABELS, STILLS, save_dynamic_review, score
 
 
 def load_run(folder):

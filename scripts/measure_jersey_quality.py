@@ -7,7 +7,7 @@ from time import perf_counter
 
 from PIL import Image
 
-from benchmark_jerseys import prepare
+from scripts.benchmark_jerseys import prepare
 from identification.jersey_ocr import load_smolvlm, match_template
 from identification.jersey_quality import assess
 from identification.jersey_variants import variant

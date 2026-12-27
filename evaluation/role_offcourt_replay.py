@@ -14,8 +14,8 @@ from evaluation.team_statistics import agreement
 from evaluation.team_cache import BASE, SHA256, digest
 from identification.role_classifier import GEOMETRY_DIM, features_for_rows
 from identification.team_policy import apply_policy, abstain_team_assignments
-from team_data import sources, reference, load_rows
-from team_run import dump
+from scripts.team_data import sources, reference, load_rows
+from scripts.team_run import dump
 
 
 def replay(root, cache, policy_path, cfg_path, freeze_path, out):

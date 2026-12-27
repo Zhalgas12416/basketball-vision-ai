@@ -19,7 +19,7 @@ from evaluation.role_detector_cache import match_detections, write_rows
 from evaluation.role_detector_replay import read_json, verify_cache
 from evaluation.role_ebard import frames_from_archive, read_frame
 from evaluation.team_cache import digest
-from team_run import dump
+from scripts.team_run import dump
 
 
 MIN_SCORE = .25

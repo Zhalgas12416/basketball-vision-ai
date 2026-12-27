@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from possession_evaluation import match
+from scripts.possession_evaluation import match
 
 
 def evaluate(predictions, players, labels, first_frame, ball_rows=None):

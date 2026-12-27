@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from benchmark_jerseys import fallback, parse, score, switches
+from scripts.benchmark_jerseys import fallback, parse, score, switches
 from identification.jersey_ocr import vote
 
 

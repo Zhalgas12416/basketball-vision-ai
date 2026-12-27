@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 
 from adapters.player_motion import assignment
 from adapters.base_tracker import Observation
-from timeline_run import calibration, controls, join, records, write_csv
+from scripts.timeline_run import calibration, controls, join, records, write_csv
 
 
 def _jersey(pid):
