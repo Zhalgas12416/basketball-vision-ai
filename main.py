@@ -20,9 +20,9 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     evaluation = commands.add_parser("evaluate", help="Replay frozen multi-game role and team benchmarks")
-    evaluation.add_argument("--config", type=Path, default=Path("configs/multigame.json"))
-    evaluation.add_argument("--diagnostic", choices=["detection-budget"],
-                            help="Run the frozen E-BARD player miss audit only")
+    evaluation.add_argument("--config", type=Path, help="Override the selected experiment JSON")
+    evaluation.add_argument("--diagnostic", choices=["detection-budget", "confidence"],
+                            help="Run the miss audit or development/calibration confidence study")
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
     commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
     check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
@@ -287,12 +287,16 @@ def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
     if args.command == "evaluate":
-        if args.diagnostic == "detection-budget":
+        default = Path("configs/multigame.json")
+        if args.diagnostic == "confidence":
+            from evaluation.confidence import run as evaluate
+            default = Path("configs/confidence.json")
+        elif args.diagnostic == "detection-budget":
             from evaluation.detection_budget import run as evaluate
         else:
             from evaluation.multigame import run as evaluate
         try:
-            evaluate(args.config)
+            evaluate(args.config or default)
         except (OSError, KeyError, ValueError, TypeError) as exc:
             parser.error(str(exc))
         return

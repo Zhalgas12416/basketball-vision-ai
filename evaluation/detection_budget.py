@@ -51,13 +51,13 @@ def cache_key(cfg):
     ).hexdigest(), identity
 
 
-def scored_frames(path):
+def scored_frames(path, skip=2):
     with path.open(encoding="utf8") as stream:
         records = sorted(map(json.loads, stream), key=lambda r: (r["game"], r["frame"]))
     seen = Counter()
     for record in records:
         seen[record["game"]] += 1
-        if seen[record["game"]] > 2:
+        if seen[record["game"]] > skip:
             yield record
 
 
@@ -87,6 +87,10 @@ def validate_raw(raw, record):
 
 def extract(cfg):
     paths, games, _ = verify(cfg)
+    return extract_cohort(cfg, paths, games, 2)
+
+
+def extract_cohort(cfg, paths, games, skip, excluded=None):
     cv2.setNumThreads(4)
     key, identity = cache_key(cfg)
     root = Path(cfg["output"]).expanduser() / "detection_budget" / key
@@ -95,10 +99,12 @@ def extract(cfg):
     capture = None
     count = Counter()
     with ZipFile(paths["detection"]) as archive:
-        frames = frames_from_archive(archive, games, {})
+        frames = frames_from_archive(archive, games, excluded or {})
         hashes = {}
-        for record in scored_frames(paths["proposals"]):
+        for record in scored_frames(paths["proposals"], skip):
             game, fid = record["game"], record["frame"]
+            if (game, fid) not in frames:
+                raise ValueError("Frame outside selected cohort")
             filename = f"{game}_{fid}.npy"
             if Path(filename).name != filename or filename in hashes:
                 raise ValueError("Invalid frame identifier")
@@ -129,7 +135,7 @@ def extract(cfg):
             count[game] += 1
             if len(hashes) % 100 == 0:
                 print(len(hashes), flush=True)
-    if set(count) != games or len(hashes) != len(frames) - 2 * len(games):
+    if set(count) != games or len(hashes) != len(frames) - skip * len(games):
         raise ValueError("Scored frames incomplete")
     save(root / "raw.json", {"identity": identity, "files": hashes})
     return root, paths["proposals"]

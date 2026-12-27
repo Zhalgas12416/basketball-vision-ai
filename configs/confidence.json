@@ -1,0 +1,30 @@
+{
+  "base": "multigame.json",
+  "version": 1,
+  "sha256": {
+    "development": "10465c8d8c6910f5ba009ccd621552825e0e889f949c64e31e0bb9380fff4d8d",
+    "calibration": "aa7708afb7f45c97a037dca0c98f61172ae1a15c19d8286acf33bf9aae5e7fc4"
+  },
+  "thresholds": [
+    0.9,
+    0.8,
+    0.7,
+    0.65,
+    0.6,
+    0.55,
+    0.5,
+    0.45,
+    0.4,
+    0.35,
+    0.3,
+    0.25,
+    0.2,
+    0.15,
+    0.1,
+    0.075,
+    0.05,
+    0.025,
+    0.01
+  ],
+  "target": 0.9
+}

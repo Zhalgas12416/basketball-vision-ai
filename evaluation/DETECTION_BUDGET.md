@@ -92,3 +92,53 @@ visibility labels were available. These are descriptive associations.
 A 90% result needs 7,726 matches. With the current joint threshold even
 perfect pre-NMS selection falls short by 1,149. Prioritize confidence
 diagnostics on development games after review. No threshold has been selected.
+
+## Confidence experiment
+
+Run `python main.py evaluate --diagnostic confidence`. The experiment JSON
+in `configs/confidence.json` inherits the frozen archive paths from
+`multigame.json`. Eight development games provide 224 frames after the
+publisher records' existing exclusions. Sixteen calibration games provide
+448 frames after skipping the first two per game. The 36 previously
+inspected final games are excluded from this study. No additional untouched
+player-box cohort has been verified locally.
+
+For each frame, decode at 0.01 with production greedy NMS. Filter that
+ordered list to reproduce higher raw thresholds. Repeat the one-to-one
+player and referee matching at IoU 0.50 after each selection. Report
+player matches divided by all proposals as player precision. The separate
+labeled-person precision includes referee matches. Unmatched boxes include
+possible spectators, unannotated people, localization errors and duplicates.
+
+For calibration, estimate the frequency of a player match among proposals
+in each development score bin. Compare global bins, conditioning on predicted
+height below 64 input pixels, conditioning on overlap of at least 0.30 IoU
+with another proposal, and both features. Proposal flags use all candidates
+retained at the floor. Reference flags are for reporting only. Global bins
+use add-one smoothing. Conditional bins shrink toward the global rate with
+20 pseudo-observations, a fixed experimental choice. Brier scores evaluate
+the player-match target on the full candidate list before further filtering.
+
+Read the pooled and per-game CSVs in the new confidence output folder.
+Only complete.json indicates success. Its three selection criteria are
+highest player F1, highest precision at the recall target, and highest
+recall at or above baseline precision. The paired intervals resample 16
+calibration games 2,000 times. They are descriptive and do not account for
+threshold selection. No operating point is enabled in production.
+
+### Calibration results from 448 frames and 3,881 players
+
+| Filter | Player recall | Player precision | Small recall | Crowded recall | Unmatched per frame |
+|---|---:|---:|---:|---:|---:|
+| Raw 0.50 | 72.82% | 67.24% | 42.01% | 40.95% | 1.84 |
+| Raw 0.025 | 90.18% | 8.63% | 83.11% | 65.27% | 80.76 |
+| Size calibrated 0.20 | 75.93% | 68.44% | 40.64% | 44.97% | 1.73 |
+| Size and crowd calibrated 0.15 | 77.53% | 67.44% | 40.87% | 47.17% | 1.94 |
+
+The combined candidate increased matches from 2,826 to 3,009. All 16 games
+gained recall. The paired 95% interval for recall change was +4.05 to +5.42
+percentage points and the precision interval was -1.20 to +1.45 points.
+The size-only candidate gained 121 matches with fewer unmatched boxes.
+Neither improved small-player recall. Both are candidates for later validation.
+A raw 0.025 threshold produced 40,557 proposals versus 4,203 at baseline.
+Its recall alone does not justify adoption.
