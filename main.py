@@ -21,8 +21,8 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     evaluation = commands.add_parser("evaluate", help="Replay frozen multi-game role and team benchmarks")
     evaluation.add_argument("--config", type=Path, help="Override the selected experiment JSON")
-    evaluation.add_argument("--diagnostic", choices=["detection-budget", "confidence"],
-                            help="Run the miss audit or development/calibration confidence study")
+    evaluation.add_argument("--diagnostic", choices=["detection-budget", "confidence", "nms-scale"],
+                            help="Run a detection diagnostic instead of the standard regression")
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
     commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
     check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
@@ -288,7 +288,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "evaluate":
         default = Path("configs/multigame.json")
-        if args.diagnostic == "confidence":
+        if args.diagnostic == "nms-scale":
+            from evaluation.nms_scale import run as evaluate
+            default = Path("configs/nms_scale.json")
+        elif args.diagnostic == "confidence":
             from evaluation.confidence import run as evaluate
             default = Path("configs/confidence.json")
         elif args.diagnostic == "detection-budget":

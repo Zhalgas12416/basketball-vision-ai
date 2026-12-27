@@ -142,3 +142,67 @@ The size-only candidate gained 121 matches with fewer unmatched boxes.
 Neither improved small-player recall. Both are candidates for later validation.
 A raw 0.025 threshold produced 40,557 proposals versus 4,203 at baseline.
 Its recall alone does not justify adoption.
+
+## Suppression and multi-scale study
+
+Run `python main.py evaluate --diagnostic nms-scale` from the repo root.
+The JSON in `configs/nms_scale.json` inherits the confidence study inputs.
+The ordinary regression and the production detector are unchanged. No final
+game is scored. The command runs three comparisons, all using a fixed raw
+person score cutoff of 0.50. It does not combine the calibrated confidence
+reader with new views.
+
+1. Decode raw full-frame detector tensors before suppression on all 224
+   development and 448 calibration frames. Check the original hard NMS at
+   IoU 0.50 against archived boxes. Compare 11 hard overlap cutoffs, three
+   linear and three Gaussian Soft-NMS settings. Linear decay multiplies the
+   score by 1 minus IoU above the given overlap. Gaussian decay uses
+   exp(-IoU squared / sigma). Re-rank after every decay. A hard cutoff of
+   1.0 disables suppression. Time only the suppression step.
+2. Randomly sample four frames without replacement per game using seed 731.
+   Run full-frame CPU detection plus either two overlapping full-height
+   strips or three overlapping centre tiles. Evaluate all additions, additions
+   under 64 pixels tall at the original full-frame network scale, and the
+   existing supported-tile rule. The latter requires a full-frame box with
+   IoU at least 0.35 or a tile score of at least 0.75. Report per-frame
+   detector wall time with shared views charged to each variant. Exclude
+   model load, file reads, reference matching and reporting. Timings are
+   approximate because some CPU jobs overlapped.
+3. Compare the cheaper two-strip option on all 448 calibration images.
+   Reuse full-frame predictions, including the paired pilot. The halves
+   table times only additional crop inference and fusion. A separate
+   table filters the surviving crop additions by score and restores
+   full-frame boxes before merging again. Its time is only for refiltering.
+   A zero baseline time in these two tables means the boxes were cached.
+
+The local run folder under `runs/multigame/nms_scale/` contains per-game
+counts, pooled CSVs, sample IDs and local detections. The paired bootstrap
+in `complete.json` resamples games 2,000 times. Intervals omit draws with
+zero applicable references. The pilot is a subset of the full calibration
+comparison. These exploratory intervals do not account for selection.
+Duplicates are unmatched boxes overlapping a labeled person at IoU >= 0.50.
+Other unmatched boxes can include spectators. Mean IoU is conditional on
+matching a player.
+
+### Findings on the 16 calibration games
+
+| Method on 448 frames | Player recall | Small recall | Player precision | Unmatched/frame |
+|---|---:|---:|---:|---:|
+| Full image, hard NMS 0.50 | 72.82% | 42.01% | 67.24% | 1.84 |
+| Hard NMS 0.60 | 73.00% | 42.01% | 67.15% | 1.86 |
+| Full image plus halves | 86.09% | 70.09% | 32.24% | 13.92 |
+| Halves, extra score 0.75 | 76.53% | 50.46% | 60.71% | 2.93 |
+| Halves, extra score 0.85 | 73.15% | 42.47% | 67.13% | 1.86 |
+
+The halves method matched 307 of 438 small references versus 184 originally.
+The paired interval for the small-player recall change was +24.37 to +32.23
+percentage points. Overall precision fell by 35.00 points. Only 12 of 6,234
+unmatched boxes qualified as duplicates. Their remaining contents still
+need independent review. Soft-NMS showed no compelling advantage. Keep the
+original detector settings and investigate the extra boxes before integration.
+
+In the 64-frame calibration pilot, 26 of 49 small players matched in the full
+view, 38 with halves and 39 with three tiles. Approximate CPU detector times
+were 208, 623 and 828 ms per image, respectively. The 448-frame extension
+measured about 408 ms of additional work per image for the two strips.
+No GPU was used for these comparisons.
