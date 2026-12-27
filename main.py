@@ -21,8 +21,10 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     evaluation = commands.add_parser("evaluate", help="Replay frozen multi-game role and team benchmarks")
     evaluation.add_argument("--config", type=Path, help="Override the selected experiment JSON")
-    evaluation.add_argument("--diagnostic", choices=["detection-budget", "confidence", "nms-scale", "c2-selection"],
+    evaluation.add_argument("--diagnostic", choices=["detection-budget", "confidence", "nms-scale", "c2-selection", "prospective"],
                             help="Run a detection diagnostic instead of the standard regression")
+    evaluation.add_argument("--stage", choices=["sample", "preflight", "collect", "score"],
+                            help="Prospective diagnostic only (default preflight)")
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
     commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
     check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
@@ -287,6 +289,14 @@ def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
     if args.command == "evaluate":
+        if args.diagnostic == "prospective":
+            from evaluation.prospective import main as prospective
+            try:
+                return prospective([args.stage or "preflight", str(args.config or "configs/prospective.empty.json")])
+            except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
+                parser.error(str(exc))
+        if args.stage:
+            parser.error("--stage requires --diagnostic prospective")
         default = Path("configs/multigame.json")
         if args.diagnostic == "c2-selection":
             from evaluation.c2_selection import run as evaluate
