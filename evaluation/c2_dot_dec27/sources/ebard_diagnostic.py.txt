@@ -1,0 +1,83 @@
+
+import csv,collections,hashlib,json,math,sys,time,traceback
+from pathlib import Path
+import cv2,numpy as np
+OUT=Path(__file__).parent;ROOT=Path("runs/studio_eval/arrays");PREV=Path("runs/c2c-dot-topk-20261227-2321")
+W=OUT/"BODD_yolov8n_0001.onnx";SHA="5201171a4e76e770d26b52455981bdabc4595fc74dcf65cd664bcf73e634b230"
+def digest(p):
+ with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+def save(n,obj):
+ p=OUT/n;t=p.with_suffix(".tmp");t.write_text(json.dumps(obj,indent=2,allow_nan=False));t.replace(p)
+def decode(raw,roi,resized,pad):
+ if raw.shape!=(1,8,10164) or not np.isfinite(raw).all():raise ValueError("Bad model output")
+ a=raw[0].T;xy=a[:,:2];wh=a[:,2:4];s=a[:,4]
+ x,y,side=roi;h=min(side,1080);left,top=pad;w,hh=resized
+ good=(a[:,4:].argmax(1)==0)&(s>0)&(xy[:,0]>=left)&(xy[:,0]<left+w)&(xy[:,1]>=top)&(xy[:,1]<top+hh)&(wh>0).all(1)&(wh<=704).all(1)
+ idx=np.flatnonzero(good);idx=idx[np.argsort(-s[idx],kind="stable")[:100]]
+ start=np.array([x,y]);p=np.array([left,top]);dims=np.array([w,hh]);scale=np.array([side,h])
+ l=start+np.clip((xy[idx]-wh[idx]/2-p)/dims,0,1)*scale
+ r=start+np.clip((xy[idx]+wh[idx]/2-p)/dims,0,1)*scale
+ return np.column_stack(((l+r)/2,s[idx]))
+def compress(a,k=50):
+ a=a[np.argsort(-a[:,2],kind="stable")];keep=[]
+ for p in a:
+  if not keep or all((p[0]-q[0])**2+(p[1]-q[1])**2>64 for q in keep):
+   keep.append(p)
+   if len(keep)==k:break
+ return np.array(keep).reshape(-1,3)
+def metrics(data,layout,cut,tol=16,k=1):
+ c=collections.Counter()
+ for row,pools in data:
+  pool=pools[layout];p=pool[pool[:,2]>=cut][:k];present=row["state"] in ("visible","partial")
+  good=np.linalg.norm(p[:,:2]-np.array([float(row["u"]),float(row["v"])]),axis=1)<=tol if present else np.zeros(len(p),bool)
+  top=bool(len(good) and good[0]);c["positive"]+=present;c["absent"]+=not present; c["tp"]+=top;c["fp"]+=bool(len(p) and not top);c["absent_fp"]+=bool(len(p) and not present);c["oracle"]+=bool(good.any());c["proposals"]+=len(p)
+ d=dict(c);d["recall"]=d["tp"]/d["positive"];d["precision"]=d["tp"]/max(1,d["tp"]+d["fp"]);d["absent_rate"]=d["absent_fp"]/d["absent"];d["oracle_recall"]=d["oracle"]/d["positive"]
+ return d
+def run():
+ begin=time.monotonic();assert digest(W)==SHA
+ assert b"{0: 'basketball', 1: 'hoop', 2: 'player', 3: 'referee'}" in W.read_bytes()
+ spec=json.loads((PREV/"sample.json").read_text());assert digest(ROOT/"labels.csv")==spec["labels"]
+ ls={(r["clip"],r["frame"]):r for r in csv.DictReader((ROOT/"labels.csv").open(encoding="utf8"))}
+ assert all(r["split"] in ("dev","validation") for r in spec["sample"])
+ assert len(spec["sample"])==116
+ save("protocol.json",{"weight_sha256":SHA,"origin":"https://huggingface.co/GabrieleGiudici/E-BARD-detection-models/blob/24056f3/BODD_yolov8n_0001.onnx","sample_sha256":digest(PREV/"sample.json"),"labels":spec["labels"],"geometry":"704x704 centered Ultralytics-style letterbox; RGB float 0..1; native center mappings using actual resized dims; argmax class0; top100 raw per region, dedup 8px, top50 global","gate":"dev-select threshold and 6 or 9 regions under P>=80%, absence <= native baseline +5pp; require +5pp recall and same guardrails in reused validation, no test, no training, overlap unknown"})
+ cv2.setNumThreads(4);net=cv2.dnn.readNetFromONNX(str(W));net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV);net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+ compare=json.loads((PREV/"compression_replay.json").read_text())
+ timers=[];data={"dev":[],"validation":[]}
+ def capture(group):
+  for i,r in enumerate(spec["sample"]):
+   if r["split"]!=group:continue
+   row=ls[r["clip"],r["frame"]];assert row["split"]==group and row["state"]==r["state"]
+   im=np.load(ROOT/r["clip"]/(r["frame"]+".npy"),allow_pickle=False)
+   assert im.shape==(1080,1920,3) and im.dtype==np.uint8 and hashlib.sha256(im).hexdigest()==r["array_sha256"]
+   pools=[];raws=[]
+   for x,y,s in spec["regions"]:
+    h=min(1080,s); w=704;hh=round(h*704/s)
+    tile=cv2.resize(im[y:y+h,x:x+s],(w,hh)); top=(704-hh)//2
+    tile=cv2.copyMakeBorder(tile,top,704-hh-top,0,0,cv2.BORDER_CONSTANT,value=(114,)*3)
+    blob=cv2.dnn.blobFromImage(tile,1/255.,(704,704),swapRB=True,crop=False)
+    t=time.monotonic();net.setInput(blob);a=net.forward();timers.append(time.monotonic()-t)
+    raws.append(a)
+    pools.append(decode(a,(x,y,s),(w,hh),(0,top)))
+   data[group].append((row,{"tiles6":compress(np.concatenate(pools[3:])),"all9":compress(np.concatenate(pools))}))
+   np.save(OUT/("raw_%03d.npy"%i),np.concatenate(raws,axis=0),allow_pickle=False)
+   if len(data[group])%10==0:print(group,len(data[group]),flush=True)
+ capture("dev")
+ # Freeze policy before processing validation. Compare two layouts; no validation tuning.
+ dev=data["dev"];base=compare["dev_baseline"]
+ trials=[];summary={}
+ for layout in ("tiles6","all9"):
+  summary[layout]={"oracle50":metrics(dev,layout,0.,k=50),"oracle5":metrics(dev,layout,0.,k=5),"uncut":metrics(dev,layout,0.)}
+  cuts=sorted({float(p[layout][0,2]) for r,p in dev if len(p[layout])}|{0.,1.00001})
+  for cut in cuts:
+   m=metrics(dev,layout,cut)
+   if m["precision"]>=.8 and m["absent_rate"]<=base["absent_rate"]+.05:trials.append((m["recall"],m["precision"],layout=="tiles6",layout,cut,m))
+ best=max(trials,default=None,key=lambda x:x[:3])
+ lock={"dev":summary,"dev_baseline":base,"selected":{"layout":best[3],"cut":best[4],"dev_metrics":best[5]} if best else None}
+ save("lock.json",lock);print("LOCKED",lock["selected"],flush=True)
+ capture("validation")
+ val=data["validation"];result={**lock,"val_baseline":compare["val_baseline"],"valid_selected":metrics(val,best[3],best[4]) if best else None,"val_selected_oracle50":metrics(val,best[3],0.,k=50) if best else None,"val_selected_8px":metrics(val,best[3],best[4],tol=8) if best else None,"val_selected_32px":metrics(val,best[3],best[4],tol=32) if best else None,"n":len(dev)+len(val),"inference_s":sum(timers),"mean_ms_per_call":1000*np.mean(timers),"wall_s":time.monotonic()-begin,"raw_hashes":{p.name:digest(p) for p in sorted(OUT.glob("raw_*.npy"))},"limitation":"Previously inspected dev and validation, small stratified sample, publisher training overlap unknown; no deployment or full-box judgment."}
+ result["mean_ms_per_call"]=float(result["mean_ms_per_call"])
+ save("complete.json",result);print("COMPLETE",flush=True)
+try:run()
+except Exception as e:save("failure.json",{"error":str(e),"traceback":traceback.format_exc()});raise

@@ -1,0 +1,62 @@
+import csv,hashlib,json,math,os,sys,time,traceback
+from pathlib import Path
+from collections import Counter
+import cv2,numpy as np
+sys.path.insert(0,os.getcwd())
+from adapters import basketball_yolox as model
+from evaluation import ball_scale as bs
+OUT=Path(__file__).parent
+ROOT=Path('runs/studio_eval/arrays'); CACHE=ROOT.parent/'preds'; SPLIT=ROOT.parent/'split.json'
+SOURCE='2e0024f611ec38132e0e5ca7b5e3d776faaf69e350e65414cf65f8268980b93a'
+TILES=[(x,y,640) for y in (0,440) for x in (0,640,1280)]
+def sha(p):
+ with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def save(name,obj):
+ p=OUT/name;t=p.with_suffix(p.suffix+'.tmp');t.write_text(json.dumps(obj,indent=2,allow_nan=False));t.replace(p)
+def need(ok,why):
+ if not ok:raise ValueError(why)
+def winner(hits,cut):
+ return max((h for h in hits if h is not None and h[2]>=cut),key=lambda h:h[2],default=None)
+def load_image(row):
+ p=ROOT/row['clip']/(row['frame']+'.npy');im=np.load(p,allow_pickle=False);need(im.shape==(1080,1920,3) and im.dtype==np.uint8 and hashlib.sha256(im).hexdigest()==row['array_sha256'],'Frame digest or dimensions mismatch');return im
+def score(rows,pred,tol):
+ state_counts=Counter();tp=fp=pos=abs=afp=0;err=[]
+ for row,hit in zip(rows,pred,strict=True):
+  state=row['state']; q=state_counts; q[state+'_n']+=1;q[state+'_pred']+=int(hit is not None)
+  if state in ('visible','partial'):
+   pos+=1
+   if hit is None:continue
+   e=math.dist(hit[:2],[float(row['u']),float(row['v'])]);err.append(e)
+   if e<=tol: tp+=1;q[state+'_tp']+=1
+   else:fp+=1;q[state+'_fp']+=1
+  elif state=='absent':
+   abs+=1
+   if hit is not None:afp+=1;fp+=1;q['absent_fp']+=1
+ return {'tp':tp,'fp':fp,'fn':pos-tp,'positives':pos,'absent':abs,'absent_fp':afp,'absent_fpr':afp/abs if abs else None,'recall':tp/pos if pos else None,'precision':tp/(tp+fp) if tp+fp else None,'f1':2*tp/(2*tp+fp+pos-tp) if tp+fp+pos else None,'median_center_px':float(np.median(err)) if err else None,'state_counts':dict(q)}
+def run():
+ begin=time.perf_counter(); model.verify_model(); need(sha(ROOT/'labels.csv')=='ffbb98260f944fe469846f1df96e35cc174092e194c6a170f74072c1e53d6034','Changed label export');need(sha(SPLIT)=='21aead3bbc46b7b19a614f9ad51f09454816e5c4bc7df9066c0922549951173f','Changed split');split=json.loads(SPLIT.read_text());need(split[SOURCE]=='test','Expected frozen test recording');allrows=list(csv.DictReader((ROOT/'labels.csv').open(encoding='utf8')));meta=json.loads((CACHE/'complete.json').read_text());need(meta['backend_cuda'] is True and meta['regions'][3:]==[list(r) for r in TILES],'Existing cache layout mismatch');need(sha(CACHE/'raw.jsonl')==meta['raw_sha256']=='bfd97e5f71836eaf5900efc6c5b2b723673810ba40705fb2733613c8a1add696','Native cache checksum mismatch');allraw=[json.loads(line) for line in (CACHE/'raw.jsonl').read_text().splitlines()]; rows=[];base=[]
+ for r,v in zip(allrows,allraw,strict=True):
+  need([r['clip'],r['frame']]==v[:2] and len(v[2])==9,'Native cache row mismatch')
+  if r['split']=='test':need(r['source']==SOURCE,'Test source mismatch');rows.append(r);base.append(v[2][3:])
+ need(len(rows)==460 and Counter(r['state'] for r in rows)==Counter(visible=239,partial=22,absent=161,occluded=38),'Unexpected test cohort');need(len(set((r['clip'],r['frame']) for r in rows))==460,'Repeated key')
+ cv2.setNumThreads(4);net=cv2.dnn.readNetFromONNX(str(model.MODEL));net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV);net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+ def detect(im,tile,s):
+  x,y,n=tile; f=bs.view(im[y:y+n,x:x+n],s);blob=cv2.dnn.blobFromImage(f);net.setInput(blob);raw=net.forward();h=model.decode(raw,(0,0,640,640),(640,640),.05)
+  if h is None:return None
+  (l,t,r,b),z=h;p=bs.transform([(l+r)/2,(t+b)/2],1/s);return [float(p[0]+x),float(p[1]+y),float(z)]
+ parity=[]
+ for i in np.linspace(0,len(rows)-1,12,dtype=int):
+  im=load_image(rows[i]);actual=[detect(im,t,1.) for t in TILES];expected=base[i]
+  for a,b in zip(actual,expected,strict=True):parity.append((a is None and b is None) or (a is not None and b is not None and math.dist(a[:2],b[:2])<=.5 and abs(a[2]-b[2])<=.002))
+ save('parity.json',{'n':len(parity),'matches':sum(parity),'criteria':'Same output presence, center <=0.5px, absolute score difference <=.002','cache_sha256':meta['raw_sha256'],'cache_key_recomputed':False,'reason':'CUDA provider/version unavailable; checked original cache digest, row sequence, fixed layout and 12-frame CPU repeat.'});need(sum(parity)>=70,'Native GPU cache failed CPU parity sample; stop before scale validation');print('NATIVE PARITY',sum(parity),len(parity),flush=True)
+ support=[];times=[];pad_winners=0
+ with (OUT/'scaled_fixed_tiles.jsonl').open('x') as f:
+  for i,r in enumerate(rows):
+   im=load_image(r);start=time.perf_counter();hits=[detect(im,t,.75) for t in TILES];times.append(time.perf_counter()-start);support.append(hits);h=winner(hits,.05)
+   if h is not None:
+    k=max((j for j in range(6) if hits[j] is not None),key=lambda j:hits[j][2]); x,y,n=TILES[k];pad_winners+=not (x<=h[0]<x+n and y<=h[1]<y+n)
+   f.write(json.dumps([r['clip'],r['frame'],hits],allow_nan=False)+'\n');f.flush()
+   if (i+1)%25==0:print('frames',i+1,'/460',flush=True)
+ modes={'native_locked_0.42':[winner(h,.42) for h in base],'native_same_cut_0.05':[winner(h,.05) for h in base],'scale_0.75_locked_0.05':[winner(h,.05) for h in support]}; result={'source':'previously inspected test game, excluded from ball-v2 and C2B scale development; no threshold tuning on this test','frames':460,'tiles':TILES,'comparison':{k:{str(t):score(rows,v,t) for t in (8,16,32)} for k,v in modes.items()},'padded_winners':pad_winners,'model':model.SHA256,'labels_sha256':sha(ROOT/'labels.csv'),'native_raw_sha256':meta['raw_sha256'],'scaled_cache_sha256':sha(OUT/'scaled_fixed_tiles.jsonl'),'parity_sample':{'matched':sum(parity),'total':len(parity)},'cpu_scaled_seconds':sum(times),'cpu_scaled_mean_ms_per_frame':1000*sum(times)/len(times),'wall_seconds':time.perf_counter()-begin,'limitations':['One prior-inspected test game, 460 sampled full frames; not a truly unseen game. Native legacy CUDA candidates replayed, scaled CPU; parity sample confirms near agreement only. No box IoU annotations here, center precision/recall with confirmed absent false alarms; occluded and unresolved are counted/ reported separately and excluded from main precision. No measured GPU memory or comparable latency ratio. No further threshold selection.']};save('complete.json',result);print('COMPLETE',flush=True)
+try:run()
+except Exception as e:save('failure.json',{'error':str(e),'traceback':traceback.format_exc()});raise

@@ -1,0 +1,90 @@
+
+import collections,csv,hashlib,json,math,os,sys,time
+from pathlib import Path
+import cv2,numpy as np
+sys.path.insert(0,os.getcwd())
+from adapters.color_ball import _response,_KERNEL
+R=Path("runs/c2c-dot-topk-20261227-2321")
+ROOT=Path("runs/studio_eval/arrays")
+sample=json.loads((R/"sample.json").read_text());done=json.loads((R/"complete.json").read_text())
+labels={(r["clip"],r["frame"]):r for r in csv.DictReader((ROOT/"labels.csv").open(encoding="utf8"))}
+assert hashlib.sha256((ROOT/"labels.csv").read_bytes()).hexdigest()==sample["labels"]
+regions=sample["regions"]
+def candidates(a,region,j):
+ x,y,s=region; h=min(1080,s);rs=np.array([640,round(h*640/s)])
+ xy=a[:,:2];wh=a[:,2:4];o=a[:,4];b=a[:,5];z=o*b
+ valid=(xy>=0).all(1)&(xy<rs).all(1)&(wh>0).all(1)&(wh<=rs).all(1)&(a[:,5:].argmax(1)==0)&(z>0)
+ idx=np.flatnonzero(valid)
+ idx=idx[np.argsort(-b[idx],kind="stable")[:100]]
+ l=np.array([x,y])+np.clip((xy[idx]-wh[idx]/2)/rs,0,1)*np.array([s,h])
+ r=np.array([x,y])+np.clip((xy[idx]+wh[idx]/2)/rs,0,1)*np.array([s,h])
+ return np.column_stack(((l+r)/2,o[idx],b[idx],z[idx],np.full(len(idx),j),r-l))
+def unique(a,k=50):
+ a=a[np.argsort(-a[:,3],kind="stable")]; kept=[]
+ for p in a:
+  if not kept or all((p[0]-q[0])**2+(p[1]-q[1])**2>64 for q in kept):
+   kept.append(p)
+   if len(kept)==k:break
+ return np.array(kept)
+def feature(image,a,c):
+ x,y=c[:2]; dist=np.hypot(a[:,0]-x,a[:,1]-y)
+ local=a[dist<=8]; joint=float(local[:,4].max()); supportive=a[(dist<=16)&(a[:,4]>=.005)]
+ # Count opportunities from region geometry, not from the labels.
+ opportunity=sum(rx<=x<rx+s and ry<=y<ry+min(1080,s) for rx,ry,s in regions)
+ sup=len(set(supportive[:,5].astype(int)))/max(1,opportunity)
+ d=np.clip(math.sqrt(max(.01,c[6]*c[7])),8,100)
+ n=max(9,round(float(d)*27/16))
+ patch=cv2.getRectSubPix(image,(n,n),(float(x),float(y)))
+ patch=cv2.resize(patch,(27,27),interpolation=cv2.INTER_AREA)[:,:,::-1].copy()
+ color=float(_response(patch,_KERNEL)[13,13]); color=max(0.,min(1.,color))
+ return joint,sup,color
+def load(group):
+ records=[]
+ for i,r in enumerate(sample["sample"]):
+  if r["split"]!=group:continue
+  row=labels[r["clip"],r["frame"]];assert row["split"]==group
+  p=R/("raw_%03d.npy"%i);assert hashlib.sha256(p.read_bytes()).hexdigest()==done["raw_hashes"][p.name]
+  a=np.load(p,allow_pickle=False)
+  allc=np.concatenate([candidates(q,region,j) for j,(q,region) in enumerate(zip(a,regions,strict=True))])
+  c=unique(allc)
+  im=np.load(ROOT/r["clip"]/(r["frame"]+".npy"),allow_pickle=False)
+  assert hashlib.sha256(im).hexdigest()==r["array_sha256"]
+  f=np.array([feature(im,allc,q) for q in c])
+  j,s,col=f.T
+  score={"joint_local":j,"joint_agreement":np.sqrt(j)*(1+s),"joint_color":np.sqrt(j)*(.5+col),"joint_agreement_color":np.sqrt(j)*(1+s)*(.5+col)}
+  pos=row["state"] in ("visible","partial")
+  good=np.hypot(c[:,0]-float(row["u"]),c[:,1]-float(row["v"]))<=16 if pos else np.zeros(len(c),dtype=bool)
+  records.append((pos,good,score,f,row["game"]))
+ return records
+def metric(data,m,cut):
+ tp=fp=neg=pos=afp=0
+ for present,g,s,_,_ in data:
+  pos+=present;neg+=not present
+  v=s[m];i=int(v.argmax());emit=v[i]>=cut
+  tp+=bool(emit and g[i]);fp+=bool(emit and not g[i]);afp+=bool(emit and not present)
+ return dict(tp=tp,fp=fp,positive=pos,absent=neg,absent_fp=afp,recall=tp/pos,precision=tp/max(1,tp+fp),absent_rate=afp/neg)
+def main():
+ start=time.perf_counter();dev=load("dev")
+ base=json.loads((R/"compression_replay.json").read_text())["dev_baseline"]
+ scores=list(dev[0][2]); rows={}
+ for mode in scores:
+  cuts=sorted({float(s[mode].max()) for _,g,s,f,game in dev}|{0.,10.})
+  choices=[]
+  for cut in cuts:
+   d=metric(dev,mode,cut)
+   if d["precision"]>=.8 and d["absent_rate"]<=base["absent_rate"]+.05:choices.append((d["recall"],d["precision"],cut,d))
+  best=max(choices,key=lambda z:(z[0],z[1],z[2]),default=None)
+  rows[mode]={"uncut":metric(dev,mode,0.),"eligible":dict(cut=best[2],**best[3]) if best else None}
+ # Require +5pp vs baseline; if insufficient, no validation metrics run.
+ eligible=[(m,a["eligible"]) for m,a in rows.items() if a["eligible"] and a["eligible"]["recall"]>=base["recall"]+.05]
+ lock=max(eligible,key=lambda v:(v[1]["recall"],v[1]["precision"]),default=None)
+ # Paired within-frame feature separation, median true vs strongest wrong; not training.
+ separation={}
+ for i,n in enumerate(("joint_local","view_fraction","orange_disk")):
+  pairs=[]
+  for present,g,s,f,game in dev:
+   if present and g.any() and (~g).any():pairs.append((float(f[g,i].max()),float(f[~g,i].max())))
+  separation[n]={"frames":len(pairs),"true_gt_max_false":sum(x>y for x,y in pairs),"true_median":float(np.median([x for x,y in pairs])),"max_false_median":float(np.median([y for x,y in pairs]))}
+ result={"dev":rows,"baseline":base,"signal_separation":separation,"lock":lock,"wall_s":time.perf_counter()-start,"scope":"Exploratory on 74 development rows only. 50 unique class-prob ranked candidates, max joint within 8px; agreement from distinct region support within 16 px with joint >=.005; published existing color response, no training. Validation previously consulted in compression; no further val/test tuning."}
+ (R/"verification_replay.json").write_text(json.dumps(result,indent=2,allow_nan=False));print(json.dumps(result))
+main()

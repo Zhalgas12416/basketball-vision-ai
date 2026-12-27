@@ -1,0 +1,63 @@
+
+import csv,collections,hashlib,json,math,time
+from pathlib import Path
+import numpy as np
+N=Path("runs/c2c-dot-topk-20261227-2321");E=Path("runs/c2d-dot-ebard-20261227-2338");ROOT=Path("runs/studio_eval/arrays")
+ns=json.loads((N/"sample.json").read_text());nc=json.loads((N/"complete.json").read_text());ec=json.loads((E/"complete.json").read_text());ep=json.loads((E/"protocol.json").read_text())
+assert hashlib.sha256((N/"sample.json").read_bytes()).hexdigest()==ep["sample_sha256"]
+assert hashlib.sha256((ROOT/"labels.csv").read_bytes()).hexdigest()==ns["labels"]
+labels={(r["clip"],r["frame"]):r for r in csv.DictReader((ROOT/"labels.csv").open(encoding="utf8"))}
+assert len(ns["sample"])==116
+def native(a,roi):
+ x,y,s=roi;h=min(s,1080);rs=np.array([640,round(h*640/s)]);xy=a[:,:2];wh=a[:,2:4];obj=a[:,4];ball=a[:,5];score=obj*ball
+ mask=(xy>=0).all(1)&(xy<rs).all(1)&(wh>0).all(1)&(wh<=rs).all(1)&(a[:,5:].argmax(1)==0)&(score>0)
+ idx=np.flatnonzero(mask);order=np.argsort(-ball[idx],kind="stable")[:100];top=idx[np.argmax(score[idx])] if len(idx) else None
+ def coordinates(ii):
+  l=np.array([x,y])+np.clip((xy[ii]-wh[ii]/2)/rs,0,1)*np.array([s,h]);r=np.array([x,y])+np.clip((xy[ii]+wh[ii]/2)/rs,0,1)*np.array([s,h])
+  return (l+r)/2
+ selected=np.column_stack((coordinates(idx[order]),ball[idx[order]],score[idx[order]]))
+ top=np.r_[coordinates(top),score[top]] if top is not None else None
+ return selected,top
+def ebard(r,roi):
+ a=r.T;x,y,s=roi;h=min(s,1080);w=704;hh=round(h*704/s);pad=np.array([0,(704-hh)//2]);rs=np.array([w,hh]);xy=a[:,:2];wh=a[:,2:4];score=a[:,4]
+ mask=(xy>=pad).all(1)&(xy<pad+rs).all(1)&(wh>0).all(1)&(wh<=704).all(1)&(a[:,4:].argmax(1)==0)&(score>0)
+ idx=np.flatnonzero(mask);idx=idx[np.argsort(-score[idx],kind="stable")[:100]]
+ l=np.array([x,y])+np.clip((xy[idx]-wh[idx]/2-pad)/rs,0,1)*np.array([s,h]);rr=np.array([x,y])+np.clip((xy[idx]+wh[idx]/2-pad)/rs,0,1)*np.array([s,h])
+ return np.column_stack(((l+rr)/2,score[idx]))
+def dedup(a,k=50):
+ a=a[np.argsort(-a[:,2],kind="stable")];keep=[]
+ for p in a:
+  if not keep or all((p[0]-q[0])**2+(p[1]-q[1])**2>64 for q in keep):
+   keep.append(p)
+   if len(keep)==k:break
+ return np.array(keep).reshape(-1,a.shape[1])
+def check_cache(p,hs):
+ assert hashlib.sha256(p.read_bytes()).hexdigest()==hs[p.name]
+ return np.load(p,allow_pickle=False)
+out={}
+for g in ("dev","validation"):
+ stats=collections.defaultdict(collections.Counter);over=collections.Counter();oracles=collections.Counter();miss=collections.Counter()
+ for i,v in enumerate(ns["sample"]):
+  if v["split"]!=g:continue
+  r=labels[v["clip"],v["frame"]];assert r["split"]==g and r["state"]==v["state"]
+  name="raw_%03d.npy"%i;nr=check_cache(N/name,nc["raw_hashes"]);er=check_cache(E/name,ec["raw_hashes"])
+  a,b=zip(*(native(q,roi) for q,roi in zip(nr,ns["regions"],strict=True)))
+  epools=[ebard(q,roi) for q,roi in zip(er,ns["regions"],strict=True)]
+  n50=dedup(np.concatenate(a));e50=dedup(np.concatenate(epools))
+  nh=max([x for x in b[3:] if x is not None and x[2]>=.42],key=lambda x:x[2],default=None)
+  eh=e50[0] if len(e50) and e50[0,2]>=ec["selected"]["cut"] else None
+  pos=r["state"] in ("visible","partial");target=np.array([float(r["u"]),float(r["v"])]) if pos else None
+  def ok(p):return bool(pos and p is not None and math.dist(p[:2],target)<=16)
+  def anyok(pool):return bool(pos and len(pool) and (np.linalg.norm(pool[:,:2]-target,axis=1)<=16).any())
+  if pos:
+   over[(ok(nh),ok(eh))]+=1;oracles[(anyok(n50),anyok(e50))]+=1
+   if not ok(nh) and ok(eh):miss["native_wrong" if nh is not None else "native_abstained"]+=1
+  for m,p in (("native",nh),("ebard",eh),("native_first",nh if nh is not None else eh),("ebard_first",eh if eh is not None else nh)):
+   d=stats[m];d["positive"]+=pos;d["absent"]+=not pos;d["tp"]+=ok(p);d["fp"]+=bool(p is not None and not ok(p));d["absent_fp"]+=bool(not pos and p is not None);d["outputs"]+=p is not None
+ for d in stats.values():
+  d["recall"]=d["tp"]/d["positive"];d["precision"]=d["tp"]/max(1,d["tp"]+d["fp"]);d["absent_rate"]=d["absent_fp"]/d["absent"]
+ out[g]={"locked_top1_overlap":{str(k):v for k,v in over.items()},"candidate_oracle_overlap":{str(k):v for k,v in oracles.items()},"ebard_rescues":dict(miss),"policies":{k:dict(v) for k,v in stats.items()}}
+assert out["dev"]["policies"]["native"]["tp"]==27 and out["validation"]["policies"]["native"]["tp"]==9
+assert out["dev"]["policies"]["ebard"]["tp"]==24 and out["validation"]["policies"]["ebard"]["tp"]==9
+out["scope"]="Fixed native .42 six tiles and E-BARD dev-locked .5149248838424683 all9. Native-first declared prior to replay. E-first descriptive only. Reused validation exploratory; test excluded. No score tuning, no new inference."
+(E/"complementarity.json").write_text(json.dumps(out,indent=2));print(json.dumps(out))

@@ -1,0 +1,55 @@
+
+import json,sys,time,traceback,collections
+from pathlib import Path
+from zipfile import ZipFile
+import cv2,numpy as np
+sys.path.insert(0,str(Path.cwd()))
+from evaluation import c2_selection as sel,nms_scale as scale,detection_budget as budget
+from evaluation.role_ebard import frames_from_archive,read_frame
+OUT=Path(__file__).parent
+def save(name,obj):
+ p=OUT/name;t=p.with_suffix(".tmp");t.write_text(json.dumps(obj,indent=2,allow_nan=False));t.replace(p)
+def union(baseline,extra,cut=.5):
+ kept=list(baseline);add=[]
+ for p in sorted(extra,key=lambda p:-p[4]):
+  if not kept or budget.ious(np.array(p[:4]),np.array([q[:4] for q in kept])).max(initial=0)<cut:
+   kept.append(p);add.append(p)
+ return kept,add
+def oracle(truth,boxes):
+ if not boxes:return 0
+ b=np.asarray([p[:4] for p in boxes])
+ edges=[np.flatnonzero(budget.ious(np.asarray(t["box"]),b)>=.5).tolist() for t in truth if t["role"]=="player"]
+ return budget.maximum(edges)
+def main():
+ start=time.monotonic();cv2.setNumThreads(4)
+ plan=sel.read_json(Path("configs/c2_selection.json"));cohorts,folder,exp,cuts,tables,model=sel.inputs(plan)
+ whole={}
+ for split in ("development","calibration"):
+  args=cohorts[split];data=sel.records(args,split,folder,exp,cuts,tables)
+  _,paths,games,_,excluded=args;counts=collections.defaultdict(collections.Counter);oracles=collections.defaultdict(collections.Counter);identity=collections.defaultdict(collections.Counter)
+  with ZipFile(paths["detection"]) as archive:
+   files=frames_from_archive(archive,games,excluded)
+   for i,(key,(r,pool,full,cal)) in enumerate(data.items()):
+    im,refs=read_frame(archive,files[key],collections.Counter())
+    truth=r["truth"];assert refs==[(t["role"],tuple(t["box"])) for t in truth] and im.size==tuple(r["size"])
+    score=sel.features(im,key,pool,model)["combined"];base=[p for p,s in zip(pool,score,strict=True) if s>=.6]
+    # Lock baseline-preserving union of calibrated candidates with IoU=.5 duplicate suppression.
+    up,added=union(base,cal); unpruned=base+cal
+    bh=sel.matched(truth,base);ch=sel.matched(truth,cal);uh=sel.matched(truth,up)
+    g=key[0];identity[g].update(base=len(bh),cal=len(ch),both=len(bh.keys()&ch.keys()),cal_only=len(ch.keys()-bh.keys()),base_only=len(bh.keys()-ch.keys()),union_hits=len(uh),union_added_hits=len(uh.keys()-bh.keys()),union_lost_hits=len(bh.keys()-uh.keys()),boxes_added=len(added))
+    for m,v in (("combined",base),("calibrated",cal),("fixed_union",up),("unpruned",unpruned)):
+     counts[m,g].update(scale.evaluate(r,v));oracles[g][m]+=oracle(truth,v)
+    # Only an oracle, no deployable selector: full .5 crop plus calibrated.
+    oracles[g]["entire_pool_plus_calibrated"]+=oracle(truth,pool+cal)
+    if (i+1)%100==0:print(split,i+1,flush=True)
+  metrics=scale.aggregate(counts);bygame={g:{m:scale.summarize(c) for (m,h),c in counts.items() if g==h} for g in sorted(games)}
+  ident=dict(sum(identity.values(),collections.Counter()));orac=dict(sum(oracles.values(),collections.Counter()))
+  if split=="calibration":
+   assert metrics["combined"]["matched"]==3109 and metrics["combined"]["proposals"]==3970
+   assert metrics["calibrated"]["matched"]==3009 and metrics["calibrated"]["proposals"]==4462
+  whole[split]={"metrics":metrics,"identity":ident,"oracles":orac,"bygame":bygame,"identity_by_game":{g:dict(x) for g,x in identity.items()},"oracle_by_game":{g:dict(x) for g,x in oracles.items()}}
+  print(split,metrics["fixed_union"],ident,orac,flush=True)
+ save("complete.json",{"result":whole,"wall_s":time.monotonic()-start,"plan":"C2A pinned inputs and locked combined0.6/calibrated. Greedy fixed IoU .5 dedup, first preserve every combined box, then append calibrated in original-confidence order. Rematch all subsets against players and officials using original scorer; player-only maximum-cardinality oracle upper bound. No retuned thresholds, no new inference, no untouched game."})
+ print("COMPLETE",flush=True)
+try:main()
+except Exception as e:save("failure.json",{"error":str(e),"traceback":traceback.format_exc()});raise

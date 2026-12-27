@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "freeze_date_hkt": "2026-12-27",
+  "status": "prospective-lock-for-review-not-production-default",
+  "repo_head": "1bf408817139d121007c5bd55cf71bab6327b824",
+  "player": {
+    "baseline_combined": 0.6,
+    "calibrated_full_floor": 0.15,
+    "rescue_duplicate_iou": 0.5,
+    "extra_role_cut": 0.24172594571122372,
+    "selection": "preserve baseline, append in descending original confidence if IoU < .5 against every kept box; score additions only in full union context",
+    "match_iou": 0.5,
+    "intermediate_recall": 0.85,
+    "precision_floor": 0.6744,
+    "baseline_reference_losses": 0,
+    "final_recall": 0.9
+  },
+  "ball": {
+    "native_tile_cut": 0.42,
+    "tiles": [
+      [
+        0,
+        0,
+        640
+      ],
+      [
+        640,
+        0,
+        640
+      ],
+      [
+        1280,
+        0,
+        640
+      ],
+      [
+        0,
+        440,
+        640
+      ],
+      [
+        640,
+        440,
+        640
+      ],
+      [
+        1280,
+        440,
+        640
+      ]
+    ],
+    "fallback": "only when native abstains",
+    "ebard_cut": 0.5149248838424683,
+    "ebard_sha256": "5201171a4e76e770d26b52455981bdabc4595fc74dcf65cd664bcf73e634b230",
+    "center_tolerance_px": 16,
+    "recall_gain_pp": 5,
+    "precision_floor": 0.8,
+    "absent_fpr_increase_pp": 5,
+    "final_recall": 0.75
+  },
+  "data": {
+    "new_games_min": 3,
+    "player_frames_per_game": [
+      40,
+      50
+    ],
+    "player_observations_min": 1000,
+    "ball_positives_min": 200,
+    "ball_absent_min": 100,
+    "partial_target": 30,
+    "source_hash_disjoint": true,
+    "blind_labels": true,
+    "continuous_clips_separate": true
+  },
+  "limits": [
+    "no retuning on new evaluation data",
+    "no production change or paid API or training without review",
+    "local private footage and caches only"
+  ]
+}
