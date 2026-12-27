@@ -1,0 +1,73 @@
+
+import collections,json,math,sys,time,traceback
+from pathlib import Path
+from zipfile import ZipFile
+import cv2,numpy as np
+sys.path.insert(0,str(Path.cwd()))
+from evaluation import c2_selection as sel,detection_budget as budget
+from evaluation.role_ebard import frames_from_archive,read_frame
+OUT=Path(__file__).parent
+def save(n,o):
+ p=OUT/n;t=p.with_suffix(".tmp");t.write_text(json.dumps(o,indent=2,allow_nan=False));t.replace(p)
+def union(base,extra):
+ kept=list(base);add=[]
+ for p in sorted(extra,key=lambda a:-a[4]):
+  if not kept or budget.ious(np.asarray(p[:4]),np.asarray([q[:4] for q in kept])).max(initial=0)<.5:kept.append(p);add.append(p)
+ return kept,add
+def main():
+ start=time.monotonic();cv2.setNumThreads(4);plan=sel.read_json(Path("configs/c2_selection.json"))
+ cohorts,folder,exp,cuts,tables,model=sel.inputs(plan);args=cohorts["calibration"];data=sel.records(args,"calibration",folder,exp,cuts,tables)
+ _,paths,games,_,excluded=args;signals={m:[] for m in ("geometry","role","combined","confidence")};frames={}
+ with ZipFile(paths["detection"]) as archive:
+  files=frames_from_archive(archive,games,excluded)
+  for i,(key,(r,pool,_,cal)) in enumerate(data.items()):
+   im,refs=read_frame(archive,files[key],collections.Counter());truth=r["truth"];assert im.size==tuple(r["size"]) and refs==[(t["role"],tuple(t["box"])) for t in truth]
+   s=sel.features(im,key,pool,model)["combined"];base=[p for p,z in zip(pool,s,strict=True) if z>=.6];full,add=union(base,cal);bh=set(sel.matched(truth,base))
+   frames[key]=(truth,base,add,bh)
+   if add:
+    v=sel.features(im,key,full,model)
+    for m in signals:
+     signals[m].extend((float(z),key,j) for j,z in enumerate(v[m][len(base):]))
+   if (i+1)%100==0:print(i+1,flush=True)
+ base_tp=sum(len(x[3]) for x in frames.values());base_n=sum(len(x[1]) for x in frames.values())
+ assert (base_tp,base_n)==(3109,3970) and all(len(v)==1300 for v in signals.values())
+
+ rows=[];entries=signals["role"];entries.sort(key=lambda z:-z[0]);active=collections.defaultdict(set)
+ per=collections.defaultdict(lambda:[0,0,0,0])
+ for k,(truth,base,add,bh) in frames.items():p=per[k[0]];p[0]+=len(bh);p[1]+=len(base);p[3]+=sum(t["role"]=="player" for t in truth)
+ assert sum(x[3] for x in per.values())==3881
+ baseline={g:list(v) for g,v in per.items()}
+ last={k:(len(v[3]),0) for k,v in frames.items()}
+ rows.append({"cut":None,"changed":[],"games":{g:list(v) for g,v in per.items()}})
+ j=0
+ while j<len(entries):
+  cut=entries[j][0];affected=set()
+  while j<len(entries) and entries[j][0]==cut:
+   _,k,a=entries[j];active[k].add(a);affected.add(k);per[k[0]][1]+=1;j+=1
+  for k in affected:
+   truth,base,add,bh=frames[k];boxes=base+[p for i,p in enumerate(add) if i in active[k]]
+   hits=set(sel.matched(truth,boxes));old_tp,old_lost=last[k];now_lost=len(bh-hits)
+   v=per[k[0]];v[0]+=len(hits)-old_tp;v[2]+=now_lost-old_lost;last[k]=(len(hits),now_lost)
+  rows.append({"cut":cut,"changed":sorted(set(k[0] for k in affected)),"games":{g:list(v) for g,v in per.items()}})
+ assert sum(x[0] for x in per.values())==3318 and sum(x[1] for x in per.values())==5270
+ def summed(data):
+  return [sum(x[i] for x in data) for i in range(4)]
+ def metrics(x):
+  tp,n,lost,pos=x
+  return {"tp":tp,"proposals":n,"lost":lost,"positive":pos,"recall":tp/pos,"precision":tp/n if n else None}
+ folds=[]
+ for held in sorted(per):
+  candidates=[]
+  for row in rows:
+   # Restrict candidate cutoffs to scores actually observed on training games, plus abstain.
+   if row["cut"] is not None and not any(g!=held for g in row["changed"]):continue
+   train=metrics(summed([x for g,x in row["games"].items() if g!=held]))
+   if train["precision"]>=.6744 and train["lost"]==0:candidates.append((train["recall"],train["precision"],row,train))
+  _,_,row,train=max(candidates,key=lambda a:a[:2])
+  folds.append({"game":held,"cut":row["cut"],"train":train,"held":metrics(row["games"][held]),"baseline":metrics(baseline[held])})
+ total=metrics(summed([[x["held"][k] for k in ("tp","proposals","lost","positive")] for x in folds]))
+ basetotal=metrics(summed([v for v in baseline.values()]))
+ result={"folds":folds,"pooled":total,"baseline":basetotal,"wall_s":time.monotonic()-start,"scope":"Retrospective leave-one-game-out threshold re-selection within 16 previously exposed calibration games. Frozen role model may have seen games; this is a threshold stability diagnostic, not blinded model validation. In each fold training-game unique cutoffs only, maximize pooled recall subject to precision >=.6744 and no lost refs. No per-game threshold used for deployment."}
+ save("complete.json",result);print(json.dumps(result),flush=True)
+try:main()
+except Exception as e:save("failure.json",{"error":str(e),"traceback":traceback.format_exc()});raise

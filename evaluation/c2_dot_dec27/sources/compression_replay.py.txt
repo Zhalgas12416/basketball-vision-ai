@@ -1,0 +1,82 @@
+
+import csv, json, math, hashlib, time, collections
+from pathlib import Path
+import numpy as np
+root=Path("runs/studio_eval/arrays")
+run=Path("runs/c2c-dot-topk-20261227-2321")
+out=run/"compression_replay.json"
+complete=json.loads((run/"complete.json").read_text())
+sample=json.loads((run/"sample.json").read_text())
+labels={(r["clip"],r["frame"]):r for r in csv.DictReader((root/"labels.csv").open(encoding="utf8"))}
+assert len(sample["sample"])==complete["frames"]==116
+assert hashlib.sha256((root/"labels.csv").read_bytes()).hexdigest()==sample["labels"]
+assert all(r["split"] in ("dev","validation") for r in sample["sample"])
+regions=sample["regions"]
+modes={"joint":1.0,"obj_half":.5,"ball_only":0.0,"obj_only":None}
+def pool(raw,region,mode):
+ x,y,side=region; h=min(1080,side); resized=np.array([640,round(h*640/side)])
+ xy=raw[:,:2];wh=raw[:,2:4];o=raw[:,4];b=raw[:,5];cls=raw[:,5:].argmax(1)
+ a=(xy>=0).all(1)&(xy<resized).all(1)&(wh>0).all(1)&(wh<=resized).all(1)&(cls==0)&(o*b>0)
+ idx=np.flatnonzero(a); p=modes[mode];score=o[idx] if p is None else b[idx]*np.power(o[idx],p)
+ order=np.argsort(-score,kind="stable")[:100]
+ idx=idx[order];score=score[order]
+ left=np.array([x,y])+np.clip((xy[idx]-wh[idx]/2)/resized,0,1)*np.array([side,h])
+ right=np.array([x,y])+np.clip((xy[idx]+wh[idx]/2)/resized,0,1)*np.array([side,h])
+ return np.column_stack(((left+right)/2,score,o[idx]*b[idx]))
+def dedup(c,k=50,radius=8):
+ c=c[np.argsort(-c[:,2],kind="stable")]
+ kept=[]
+ for a in c:
+  if not kept or all((a[0]-b[0])**2+(a[1]-b[1])**2>radius**2 for b in kept):
+   kept.append(a)
+   if len(kept)>=k:break
+ return np.array(kept).reshape(-1,4)
+def metrics(rows,mode,cut=0,k=50,baseline=False):
+ d=collections.Counter()
+ for row,pools,base in rows:
+  pos=row["state"] in ("visible","partial");tar=np.array([float(row["u"]),float(row["v"])]) if pos else None
+  c=base if baseline else pools[mode]
+  c=c[c[:,2]>=cut][:k]
+  ok=bool(pos and len(c) and (np.linalg.norm(c[:,:2]-tar,axis=1)<=16).any())
+  top=bool(pos and len(c) and np.linalg.norm(c[0,:2]-tar)<=16)
+  d["positive"]+=pos;d["absent"]+=not pos;d["oracle"]+=ok;d["tp"]+=top;d["fp"]+=bool(len(c) and not top);d["absent_fp"]+=bool(len(c) and not pos);d["candidates"]+=len(c);d["n"]+=1
+ d=dict(d); d["recall"]=d["tp"]/d["positive"];d["precision"]=d["tp"]/max(1,d["tp"]+d["fp"]);d["oracle_recall"]=d["oracle"]/d["positive"];d["absent_rate"]=d["absent_fp"]/d["absent"]; d["mean_candidates"]=d["candidates"]/d["n"]
+ return d
+def load(group):
+ data=[]
+ for i,r in enumerate(sample["sample"]):
+  if r["split"]!=group:continue
+  row=labels[r["clip"],r["frame"]];assert row["split"]==group and row["state"]==r["state"]
+  path=run/("raw_%03d.npy"%i)
+  assert hashlib.sha256(path.read_bytes()).hexdigest()==complete["raw_hashes"][path.name]
+  a=np.load(path,allow_pickle=False);assert a.shape==(9,8400,15)
+  p={}
+  for mode in modes:
+   pp=[pool(q,region,mode) for q,region in zip(a,regions,strict=True)]
+   allc=np.concatenate(pp);p[mode]=dedup(allc)
+   if mode=="joint":
+    base=np.concatenate([q[:1] for q in pp[3:]])
+    base=base[np.argsort(-base[:,2],kind="stable")][:1]
+  data.append((row,p,base))
+ return data
+t=time.perf_counter();dev=load("dev")
+curves={m:{str(k):metrics(dev,m,k=k) for k in (5,10,25,50)} for m in modes}
+groups={str(g):[x for x in dev if x[0]["game"]==g] for g in sorted({x[0]["game"] for x in dev})}
+# Select candidate compression mode on dev only: max worst-game oracle, then total, then simpler joint.
+def rank(m):
+ return min(metrics(v,m,k=50)["oracle_recall"] for v in groups.values()),curves[m]["50"]["oracle_recall"],m=="joint"
+chosen=max(modes,key=rank)
+base=metrics(dev,"joint",cut=.42,baseline=True)
+# Threshold selection only on dev, no fitted model. Same policy candidates cease at chosen score.
+cuts=sorted({float(p[chosen][0,2]) for r,p,b in dev if len(p)}|{0.,1.00001})
+eligible=[]
+for c in cuts:
+ a=metrics(dev,chosen,cut=c,k=1)
+ if a["precision"]>=.8 and a["absent_rate"]<=base["absent_rate"]+.05:eligible.append((a["recall"],a["precision"],c,a))
+best=max(eligible,default=None,key=lambda a:(a[0],a[1],a[2]))
+lock={"selected":chosen,"cut":best[2] if best else None,"dev_curve":curves,"dev_baseline":base,"dev_selected":best[3] if best else None,"dev_worst_game_oracle":rank(chosen)[0]}
+# Store frozen choice before reading validation labels/outputs for scoring.
+p=run/"compression_lock.json";p.write_text(json.dumps(lock,indent=2,allow_nan=False))
+val=load("validation")
+result={**lock,"val_oracle":metrics(val,chosen,k=50),"val_baseline":metrics(val,"joint",cut=.42,baseline=True),"val_selected":metrics(val,chosen,cut=best[2],k=1) if best else None,"wall_s":time.perf_counter()-t,"criteria":"85% oracle in both dev and validation at 50 distinct candidates, operational +5pp recall >=80% P and absent FPR <= baseline+5pp; no test rows, no production change","notes":"8 native pixel greedy spatial suppression, 100 score-ranked class0 raw rows per region then global top50 distinct; validation only selected mode and fixed dev cut; sampled stratified frames."}
+out.write_text(json.dumps(result,indent=2,allow_nan=False));print(json.dumps(result,allow_nan=False))

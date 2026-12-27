@@ -1,0 +1,54 @@
+
+import json,sys,time,traceback,collections
+from pathlib import Path
+from zipfile import ZipFile
+import cv2,numpy as np
+sys.path.insert(0,str(Path.cwd()))
+from evaluation import c2_selection as sel,nms_scale as scale,detection_budget as budget
+from evaluation.role_ebard import frames_from_archive,read_frame
+OUT=Path(__file__).parent;OLD=Path("runs/c2e-dot-player-union-20261227-2347-retry")
+def save(n,obj):
+ p=OUT/n;t=p.with_suffix(".tmp");t.write_text(json.dumps(obj,indent=2,allow_nan=False));t.replace(p)
+def union(base,extra):
+ kept=list(base);added=[]
+ for p in sorted(extra,key=lambda a:-a[4]):
+  if not kept or budget.ious(np.asarray(p[:4]),np.asarray([q[:4] for q in kept])).max(initial=0)<.5:kept.append(p);added.append(p)
+ return kept,added
+def main():
+ begin=time.monotonic();cv2.setNumThreads(4)
+ plan=sel.read_json(Path("configs/c2_selection.json"));cohorts,folder,exp,cuts,tables,model=sel.inputs(plan)
+ # Same existing grid, no calibration fitting. Freeze dev selection before reading calibration.
+ grid=[(m,float(t)) for m in ("geometry","role","combined","confidence") for t in plan["cuts"]]
+ prior=json.loads((OLD/"complete.json").read_text())["result"]
+ result={};locked=None
+ for split in ("development","calibration"):
+  args=cohorts[split];data=sel.records(args,split,folder,exp,cuts,tables);_,paths,games,_,excluded=args
+  counts=collections.defaultdict(collections.Counter);losses=collections.Counter();pergame=collections.defaultdict(collections.Counter)
+  with ZipFile(paths["detection"]) as archive:
+   files=frames_from_archive(archive,games,excluded)
+   for i,(key,(r,pool,_,cal)) in enumerate(data.items()):
+    im,refs=read_frame(archive,files[key],collections.Counter());truth=r["truth"]
+    assert refs==[(t["role"],tuple(t["box"])) for t in truth] and im.size==tuple(r["size"])
+    s=sel.features(im,key,pool,model)["combined"];base=[p for p,z in zip(pool,s,strict=True) if z>=.6]
+    full,added=union(base,cal);bh=sel.matched(truth,base)
+    bc=scale.evaluate(r,base);counts["baseline"].update(bc);pergame["baseline",key[0]].update(bc)
+    if added:
+     v=sel.features(im,key,full,model);v={m:x[len(base):] for m,x in v.items()}
+    else:v={m:[] for m,t in grid}
+    for m,t in (grid if split=="development" else [locked]):
+     name=f"{m}:{t}";new=base+[b for b,z in zip(added,v[m],strict=True) if z>=t]
+     uh=sel.matched(truth,new);c=scale.evaluate(r,new);counts[name].update(c);pergame[name,key[0]].update(c)
+     losses[name]+=len(bh.keys()-uh.keys())
+    if (i+1)%100==0:print(split,i+1,flush=True)
+  stats={m:scale.summarize(c) for m,c in counts.items()}
+  for m,d in stats.items():d["lost_baseline_refs"]=losses[m]
+  assert stats["baseline"]["matched"]==prior[split]["metrics"]["combined"]["matched"] and stats["baseline"]["proposals"]==prior[split]["metrics"]["combined"]["proposals"]
+  if split=="development":
+   base=stats["baseline"];options=[(d["recall"],d["player_precision"],m,t) for m,t in grid if (d:=stats[f"{m}:{t}"])["player_precision"]>=plan["floor"] and d["lost_baseline_refs"]==0 and d["matched"]>base["matched"]]
+   if not options:
+    save("complete.json",{"status":"no dev gain","development":stats});print("NO DEV GAIN");return
+   _,_,m,t=max(options,key=lambda z:(z[0],z[1]));locked=(m,t);save("lock.json",{"selected":locked,"dev":stats,"rule":"max recall then precision among existing thresholds with no lost baseline refs and precision >=.6744"});print("LOCK",locked,stats[f"{m}:{t}"],flush=True)
+  result[split]={"stats":stats,"bygame":{g:{m:scale.summarize(c) for (m,h),c in pergame.items() if h==g} for g in sorted(games)}}
+ save("complete.json",{"selected":locked,"result":result,"wall_s":time.monotonic()-begin,"criteria":"calibration >=85% recall, >=67.44% precision, no baseline match loss; no untouched game or production change","notes":"Use identical original pinned C2A features; extra-only score on full union context; all combined baseline boxes kept; no calibration sweep."});print("COMPLETE",flush=True)
+try:main()
+except Exception as e:save("failure.json",{"error":str(e),"traceback":traceback.format_exc()});raise

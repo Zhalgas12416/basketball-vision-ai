@@ -1,0 +1,55 @@
+
+import collections,json,math,sys,time,traceback
+from pathlib import Path
+from zipfile import ZipFile
+import cv2,numpy as np
+sys.path.insert(0,str(Path.cwd()))
+from evaluation import c2_selection as sel,detection_budget as budget
+from evaluation.role_ebard import frames_from_archive,read_frame
+OUT=Path(__file__).parent
+def save(n,o):
+ p=OUT/n;t=p.with_suffix(".tmp");t.write_text(json.dumps(o,indent=2,allow_nan=False));t.replace(p)
+def union(base,extra):
+ kept=list(base);add=[]
+ for p in sorted(extra,key=lambda a:-a[4]):
+  if not kept or budget.ious(np.asarray(p[:4]),np.asarray([q[:4] for q in kept])).max(initial=0)<.5:kept.append(p);add.append(p)
+ return kept,add
+def main():
+ start=time.monotonic();cv2.setNumThreads(4);plan=sel.read_json(Path("configs/c2_selection.json"))
+ cohorts,folder,exp,cuts,tables,model=sel.inputs(plan);args=cohorts["calibration"];data=sel.records(args,"calibration",folder,exp,cuts,tables)
+ _,paths,games,_,excluded=args;signals={m:[] for m in ("geometry","role","combined","confidence")};frames={}
+ with ZipFile(paths["detection"]) as archive:
+  files=frames_from_archive(archive,games,excluded)
+  for i,(key,(r,pool,_,cal)) in enumerate(data.items()):
+   im,refs=read_frame(archive,files[key],collections.Counter());truth=r["truth"];assert im.size==tuple(r["size"]) and refs==[(t["role"],tuple(t["box"])) for t in truth]
+   s=sel.features(im,key,pool,model)["combined"];base=[p for p,z in zip(pool,s,strict=True) if z>=.6];full,add=union(base,cal);bh=set(sel.matched(truth,base))
+   frames[key]=(truth,base,add,bh)
+   if add:
+    v=sel.features(im,key,full,model)
+    for m in signals:
+     signals[m].extend((float(z),key,j) for j,z in enumerate(v[m][len(base):]))
+   if (i+1)%100==0:print(i+1,flush=True)
+ base_tp=sum(len(x[3]) for x in frames.values());base_n=sum(len(x[1]) for x in frames.values())
+ assert (base_tp,base_n)==(3109,3970) and all(len(v)==1300 for v in signals.values())
+ summary={};curves={}
+ for mode,entries in signals.items():
+  entries.sort(key=lambda z:-z[0]);active=collections.defaultdict(set);last={k:(len(v[3]),0) for k,v in frames.items()};tp=base_tp;n=base_n;lost=0
+  rows=[dict(cut=None,tp=tp,n=n,lost=lost,recall=tp/3881,precision=tp/n)]
+  j=0
+  while j<len(entries):
+   cut=entries[j][0];affected=set()
+   while j<len(entries) and entries[j][0]==cut:
+    _,k,a=entries[j];active[k].add(a);affected.add(k);n+=1;j+=1
+   for k in affected:
+    truth,base,add,bh=frames[k];boxes=base+[p for i,p in enumerate(add) if i in active[k]]
+    h=set(sel.matched(truth,boxes));old_tp,old_lost=last[k];tp+=len(h)-old_tp;new_lost=len(bh-h);lost+=new_lost-old_lost;last[k]=(len(h),new_lost)
+   rows.append(dict(cut=cut,tp=tp,n=n,lost=lost,recall=tp/3881,precision=tp/n))
+  assert rows[-1]["tp"]==3318 and rows[-1]["n"]==5270 and rows[-1]["lost"]==0
+  eligible=[r for r in rows if r["precision"]>=.6744 and r["lost"]==0];high=[r for r in rows if r["recall"]>=.85 and r["lost"]==0]
+  a=max(eligible,key=lambda r:(r["recall"],r["precision"]));b=max(high,key=lambda r:(r["precision"],r["recall"])) if high else None
+  summary[mode]={"max_recall_at_floor":a,"max_precision_at_85_recall":b,"passes_both":any(r["recall"]>=.85 for r in eligible),"distinct_cutoffs":len(rows)-1}
+  curves[mode]=rows
+ save("complete.json",{"summary":summary,"curves":curves,"wall_s":time.monotonic()-start,"scope":"All distinct observed score cutoffs on already exposed calibration, strictly retrospective single-score ceilings; baseline boxes fixed, all proposals rematched, no threshold selected for deployment; test excluded."})
+ print(json.dumps(summary),flush=True)
+try:main()
+except Exception as e:save("failure.json",{"error":str(e),"traceback":traceback.format_exc()});raise

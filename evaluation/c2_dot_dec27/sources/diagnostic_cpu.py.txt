@@ -1,0 +1,69 @@
+import os,sys,json,time,hashlib,platform,traceback
+from pathlib import Path
+import numpy as np, cv2, torch
+sys.path.insert(0,os.getcwd())
+from adapters import basketball_yolox as model
+from evaluation import ball_scale as bs
+OUT=Path(__file__).parent
+PIN='99ff1fd94ad28083be67ac8998ad33da185d62f8f44bac1efdf02017dfee4320'
+P=Path('runs/datasets/ball-v2')
+SCALES=(1.,.75,1.5)
+def sha(p):
+ with Path(p).open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+def save(p,obj):
+ p=OUT/p; t=p.with_suffix(p.suffix+'.tmp'); t.write_text(json.dumps(obj,indent=2,allow_nan=False)); t.replace(p)
+def require(ok,msg):
+ if not ok: raise ValueError(msg)
+def get_selection(raw,s,box):
+ xy=raw[:,:2]; wh=raw[:,2:4]; score=raw[:,4]*raw[:,5]
+ valid=(raw[:,5:].argmax(1)==0)&(score>0)&((xy>=0)&(xy<640)&(wh>0)&(wh<=640)).all(1)
+ if not valid.any(): return (0.,0.,None)
+ i=int(np.argmax(np.where(valid,score,-1))); sc=float(score[i]); point=bs.transform(xy[i],1/s)
+ lo=bs.transform(np.clip(xy[i]-wh[i]/2,0,640),1/s); hi=bs.transform(np.clip(xy[i]+wh[i]/2,0,640),1/s); lo=np.clip(lo,0,640); hi=np.clip(hi,0,640)
+ x,y,w,h=box
+ if w<=0 or h<=0: return (sc,0.,None)
+ g0=np.array([x,y]); g1=g0+[w,h]; ov=float(np.maximum(np.minimum(hi,g1)-np.maximum(lo,g0),0).prod()); area=float(np.maximum(hi-lo,0).prod()); iou=ov/max(area+w*h-ov,1e-6); err=float(np.linalg.norm(point-(g0+g1)/2))
+ return sc,iou,err
+def metrics(records,indices,tol=.5,threshold=.35,center=False):
+ tp=fp=pos=absent=afp=0; errs=[]
+ for i in indices:
+  row=records[i]; present=row['state']!='absent'; pos+=present; absent+=not present; predicted=row['score']>=threshold and row['score']>0
+  good=predicted and present and ((row['center_error']<=tol) if center else row['iou']>=tol); tp+=bool(good); fp+=bool(predicted and not good); afp+=bool(predicted and not present)
+  if predicted and present: errs.append(row['center_error'])
+ return dict(tp=tp,fp=fp,fn=pos-tp,positives=pos,absent=absent,absent_fp=afp,recall=tp/pos if pos else None,precision=tp/(tp+fp) if tp+fp else None,median_center_px=float(np.median(errs)) if errs else None)
+def report(records,common):
+ ix=list(range(len(records))); curve=[dict(threshold=k/100,**metrics(records,ix,threshold=k/100)) for k in range(1,101)]; valid=[r for r in curve if r['precision'] is not None and r['precision']>=.8]; best=max(valid,key=lambda r:(r['tp'],r['precision'])) if valid else None
+ points={}
+ for cut in sorted(set([.35,.42]+([best['threshold']] if best else []))):
+  points[str(cut)]={'iou':metrics(records,ix,threshold=cut),'center':{str(t):metrics(records,ix,t,cut,True) for t in (8,16,32)},'games':{str(g):metrics(records,[i for i,r in enumerate(records) if r['group']==g],threshold=cut) for g in range(3)},'common_full':metrics(records,common,threshold=cut),'size':{f'{lo}-{hi}':metrics(records,[i for i,r in enumerate(records) if r['state']!='absent' and lo<r['size']<=hi],threshold=cut) for lo,hi in ((0,20),(20,30),(30,40),(40,60),(60,640))},'visibility':{st:metrics(records,[i for i,r in enumerate(records) if r['state']==st],threshold=cut) for st in ('visible','partial','absent')}}
+ return {'best_at_80_precision':best,'curve':curve,'points':points}
+def run():
+ start=time.perf_counter(); require(sha(P/'manifest.json')==PIN,'Manifest checksum'); m=json.loads((P/'manifest.json').read_bytes()); ann=P/'annotations/instances_train2017.json'; require(sha(ann)==m['coco_sha256'],'COCO checksum'); c=json.loads(ann.read_bytes()); require(sha(bs.BASE)==bs.SHA,'Native raw hash mismatch'); ref=torch.load(bs.BASE,map_location='cpu',weights_only=True); require(ref['model']==model.SHA256 and ref['pin']==PIN,'Native pin mismatch'); rraw=ref['raw'].numpy(); require(rraw.shape==(630,8400,15) and np.isfinite(rraw).all(),'Native raw shape or finite'); model.verify_model()
+ boxes={x['image_id']:x['bbox'] for x in c['annotations']}; rows=[]; images=[]
+ for i,(row,item) in enumerate(zip(c['images'],m['items'],strict=True)):
+  f=P/'train2017'/row['file_name']; raw=f.read_bytes(); require(hashlib.sha256(raw).hexdigest()==item['sha256'],'Image hash mismatch'); g=m['split_plan']['development'].index(item['source']); b=boxes.get(row['id'],[0]*4); bs.verify_row(row['id']-1,item,g,b,int(ref['groups'][i]),ref['boxes'][i].tolist()); im=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR); bs.view(im,1.); rows.append({'group':g,'box':b,'state':item['state'],'size':float(np.mean(b[2:]))}); images.append(im)
+ require(len(rows)==630 and [sum(r['group']==g and r['state']!='absent' for r in rows) for g in range(3)]==[489,67,70],'Cohort mismatch'); common=[i for i,r in enumerate(rows) if r['state']=='absent' or all(bs.retention(r['box'],s)=='full' for s in SCALES)];
+ cv2.setNumThreads(4); torch.set_num_threads(4); net=cv2.dnn.readNetFromONNX(str(model.MODEL)); net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV); net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+ meta={'backend':'OpenCV CPU FP32, fixed 640 BGR, 4 threads','python':platform.python_version(),'opencv':cv2.__version__,'numpy':np.__version__,'torch':str(torch.__version__),'dataset':PIN,'model':model.SHA256,'gpu_reference':bs.SHA,'affines':{str(s):bs.affine(s).tolist() for s in SCALES},'common_full_indices_count':len(common),'validation_s':time.perf_counter()-start,'scales':{},'limitations':['Exploratory annotation-centered crops; not full-frame recall or unseen games.','CPU timings only; GPU runtime, peak VRAM and deployable scale policy unverified.']}; prior=[dict(**r,score=sc,iou=iou,center_error=e) for r,(sc,iou,e) in zip(rows,[get_selection(x,1.,r['box']) for x,r in zip(rraw,rows)],strict=True)]; meta['gpu_reference_metrics']=report(prior,common); save('manifest.json',meta)
+ all_records={}
+ for s in SCALES:
+  clock=time.perf_counter(); net.setInput(cv2.dnn.blobFromImage(bs.view(images[0],s))); net.forward(); warm=time.perf_counter()-clock; records=[]; pre=det=0.; hashed=[]; fpath=OUT/f'raw_{s}.npy'; arr=np.lib.format.open_memmap(fpath,mode='w+',dtype=np.float32,shape=(630,8400,15)); tick=time.perf_counter()
+  for i,(im,r) in enumerate(zip(images,rows,strict=True)):
+   t=time.perf_counter(); framed=bs.view(im,s); blob=cv2.dnn.blobFromImage(framed); pre+=time.perf_counter()-t; hashed.append(hashlib.sha256(framed).hexdigest()); net.setInput(blob); t=time.perf_counter(); out=net.forward(); det+=time.perf_counter()-t; require(out.shape==(1,8400,15) and np.isfinite(out).all(),'Unexpected prediction'); arr[i]=out[0]; sc,iou,e=get_selection(out[0],s,r['box']); records.append(dict(**r,score=sc,iou=iou,center_error=e,retention=bs.retention(r['box'],s)))
+   if (i+1)%50==0: print(f'scale {s}: {i+1}/630',flush=True)
+  arr.flush(); del arr; scores=report(records,common); all_records[str(s)]=records; meta['scales'][str(s)]={'warmup_s':warm,'pre_s':pre,'detector_s':det,'loop_s':time.perf_counter()-tick,'raw_file':fpath.name,'raw_sha256':sha(fpath),'input_sha256':hashed,'retention_counts':{k:sum(r['retention']==k for r in records) for k in ('full','truncated','outside','absent')},'scores':scores}; save(f'records_{s}.json',records); save('manifest.json',meta); print(f'scale {s} complete: {scores["best_at_80_precision"]}',flush=True)
+  if s==1.:
+   mismatches={}
+   for cut in (.35,.42):
+    a=metrics(records,range(630),threshold=cut); b=metrics(prior,range(630),threshold=cut); mismatches[str(cut)]={'cpu':a,'gpu':b,'delta_tp':a['tp']-b['tp'],'delta_fp':a['fp']-b['fp']}; require(abs(a['tp']-b['tp'])<=6 and abs(a['fp']-b['fp'])<=6,'Native backend differs materially from pinned GPU baseline; stop')
+   meta['native_backend_parity']=mismatches; save('manifest.json',meta)
+ baseline=all_records['1.0']; basebest=meta['scales']['1.0']['scores']['best_at_80_precision']; comp={}
+ for s in (.75,1.5):
+  key=str(s); best=meta['scales'][key]['scores']['best_at_80_precision']; rec=all_records[key]; mt={}
+  if best and basebest:
+   bt=basebest['threshold']; q=best['threshold']; good=lambda r,t:r['state']!='absent' and r['score']>=t and r['iou']>=.5; mt={'baseline':basebest,'scaled':best,'newly_hit':sum(good(b,q) and not good(a,bt) for a,b in zip(baseline,rec)),'newly_lost':sum(good(a,bt) and not good(b,q) for a,b in zip(baseline,rec)),'delta_tp':best['tp']-basebest['tp'],'games':{str(g):{'base':metrics(baseline,[i for i,r in enumerate(baseline) if r['group']==g],threshold=bt),'scale':metrics(rec,[i for i,r in enumerate(rec) if r['group']==g],threshold=q)} for g in range(3)},'cpu_detector_ratio':meta['scales'][key]['detector_s']/meta['scales']['1.0']['detector_s']}
+  comp[key]=mt
+ meta['comparisons']=comp; meta['elapsed_s']=time.perf_counter()-start; save('manifest.json',meta); save('complete.json',{'comparisons':comp,'elapsed_s':meta['elapsed_s'],'manifest_sha256':sha(OUT/'manifest.json')}); print('COMPLETE',flush=True)
+try: run()
+except Exception as e:
+ save('failure.json',{'error':str(e),'traceback':traceback.format_exc()}); raise

@@ -1,0 +1,193 @@
+"""C.2B. Single-view development diagnostic. Never import a training entry point."""
+import argparse
+import csv
+import hashlib
+import json
+import platform
+import tempfile
+from pathlib import Path
+from time import perf_counter as clock
+
+import cv2
+import numpy as np
+
+from evaluation.multigame import git, read_json, save
+from evaluation.team_cache import digest
+
+BASE = Path("runs/b3_fit/candidate_audit/baseline.pt")
+SHA = "86064492bd059bb0e4f944a2344bfe40f13a74d4d51e55a7c1d26e6eae8e0c00"
+SCALES = (1., .75, 1.5)
+LIMIT = 7 * 2**30
+
+
+def check(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def affine(s):
+    # OpenCV pixel centres are integers. Continuous box edges use [0,640].
+    d = (1-s)*319.5
+    return np.array([[s, 0., d], [0., s, d]])
+
+
+def view(image, s):
+    check(image.shape == (640, 640, 3) and image.dtype == np.uint8, "Invalid BGR crop")
+    if s == 1:
+        return image
+    return cv2.warpAffine(image, affine(s), (640, 640), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=(114, 114, 114))
+
+
+def transform(points, s):
+    return 320 + (np.asarray(points, dtype=np.float64)-320)*s
+
+
+def retention(box, s):
+    x, y, w, h = box
+    if not w:
+        return "absent"
+    l, t, r, b = transform([x, y, x+w, y+h], s)
+    if r <= 0 or b <= 0 or l >= 640 or t >= 640:
+        return "outside"
+    return "full" if min(l, t) >= 0 and max(r, b) <= 640 else "truncated"
+
+
+def verify_row(i, item, group, box, saved_group, saved_box):
+    check(i == item["row"] and group == saved_group and list(box) == list(saved_box),
+          "Row, game or box mismatch")
+    check(item["state"] in ("visible", "partial", "absent") and
+          ((item["state"] == "absent" and not any(box)) or
+           (item["state"] != "absent" and min(box[2:]) > 0)), "Invalid state")
+
+
+def inputs():
+    import torch
+    from evaluation.ball_features import load_dataset, model, PIN, DATA, checked
+
+    model.verify_model()
+    check(digest(BASE) == SHA, "Unverified native tensor")
+    cache = torch.load(BASE, weights_only=True, map_location="cpu")
+    check(cache["model"] == model.SHA256 and cache["pin"] == PIN, "Native pin mismatch")
+    raw = cache["raw"].numpy()
+    check(raw.shape == (630, 8400, 15) and raw.dtype == np.float32 and
+          np.isfinite(raw).all(), "Bad native tensor")
+    manifest = json.loads(checked(DATA / "manifest.json", PIN))
+    coco = json.loads(checked(DATA / "annotations/instances_train2017.json", manifest["coco_sha256"]))
+    ids = [row["id"]-1 for row in coco["images"]]
+    check(len(set(ids)) == len(ids) == 630, "Duplicate or missing source IDs")
+    images, rows = [], []
+    for i, (item, (im, g, b), group, box) in enumerate(zip(
+            manifest["items"], load_dataset(), cache["groups"], cache["boxes"], strict=True)):
+        verify_row(ids[i], item, g, b, int(group), box.tolist())
+        view(im, 1)
+        images.append(im)
+        rows.append(dict(**item, group=g, box=b))
+    check(len(rows) == 630 and [sum(r["group"] == g and r["box"][2] > 0 for r in rows)
+                                 for g in range(3)] == [489, 67, 70], "Cohort mismatch")
+    return images, rows, raw, dict(dataset=PIN, weights=model.SHA256, native=SHA)
+
+
+def capture():
+    import torch
+    import onnx
+    from evaluation.box_graph import Probe
+
+    start = clock()
+    images, rows, native, pins = inputs()
+    out = Path(tempfile.mkdtemp(dir="runs", prefix="c2b-"))
+    print(out, flush=True)
+    torch.set_num_threads(4)
+    cv2.setNumThreads(4)
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.set_per_process_memory_fraction(min(.8, LIMIT/total))
+    report = dict(pins=pins, rows=rows, versions=dict(torch=str(torch.__version__),
+                  cuda=torch.version.cuda, cudnn=torch.backends.cudnn.version(),
+                  numpy=np.__version__, python=platform.python_version(), opencv=cv2.__version__,
+                  device=torch.cuda.get_device_name(), onnx=onnx.__version__),
+                  backend="Probe CUDA FP32 BGR uint8 to NCHW float 0..255 TF32 off batch 1",
+                  revision=git("rev-parse", "HEAD"), source=digest(Path(__file__)),
+                  probe=digest(Path("evaluation/box_graph.py")), scales={},
+                  preprocessing="OpenCV bilinear, constant BGR 114, edge centre 320",
+                  scoring="argmax first valid class 0, objectness * ball, IoU .50, 16px",
+                  cuts=[.35, .42], curve="0.01 through 1 inclusive step .01",
+                  validation_s=clock()-start)
+    begin = clock()
+    net = Probe().cuda().eval()
+    torch.cuda.synchronize()
+    report["load_s"] = clock()-begin
+    with torch.inference_mode():
+        for s in SCALES:
+            torch.cuda.reset_peak_memory_stats()
+            begin = clock()
+            for im in images[:3]:
+                x = torch.from_numpy(view(im, s)).permute(2,0,1).contiguous()[None]
+                net(x.cuda().float())
+            torch.cuda.synchronize()
+            warm = clock()-begin
+            outputs = np.empty_like(native)
+            hashes = []
+            pre = transfer = detector = copy = 0.
+            begin = clock()
+            for i, im in enumerate(images):
+                t = clock()
+                frame = view(im, s)
+                x = torch.from_numpy(frame).permute(2,0,1).contiguous()[None]
+                u = clock()
+                x = x.cuda().float()
+                torch.cuda.synchronize()
+                v = clock()
+                y = net(x)
+                torch.cuda.synchronize()
+                w = clock()
+                outputs[i] = y[0].cpu().numpy()
+                pre += u-t
+                transfer += v-u
+                detector += w-v
+                copy += clock()-w
+                check(torch.cuda.max_memory_reserved() <= LIMIT, "VRAM limit")
+                hashes.append(hashlib.sha256(frame).hexdigest())
+            elapsed = clock()-begin
+            check(np.isfinite(outputs).all(), "Nonfinite output")
+            stats = dict(pre_s=pre, upload_s=transfer, detector_s=detector, copy_s=copy,
+                         loop_s=elapsed, warmup_s=warm,
+                         allocated_mib=torch.cuda.max_memory_allocated()/2**20,
+                         reserved_mib=torch.cuda.max_memory_reserved()/2**20)
+            if s == 1:
+                stats["bit_exact"] = bool(np.array_equal(outputs, native))
+                stats["max_delta"] = float(np.max(np.abs(outputs-native)))
+            print(s, stats, flush=True)
+            t = clock()
+            file = out / f"raw_{s}.npy"
+            if s == 1 and stats["bit_exact"]:
+                file = BASE
+            else:
+                np.save(file, outputs, allow_pickle=False)
+            stats.update(file=str(file), sha256=digest(file), matrix=affine(s).tolist(),
+                         input_sha256=hashes, cache_s=clock()-t)
+            report["scales"][str(s)] = stats
+            save(out / "capture.json", report)
+            del outputs
+    del net
+    report["capture_s"] = clock()-start
+    save(out / "capture.json", report)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--capture", action="store_true")
+    mode.add_argument("--score", type=Path)
+    args = parser.parse_args()
+    if args.capture:
+        capture()
+    else:
+        from evaluation.ball_scale_metrics import run
+        run(args.score)
+
+
+if __name__ == "__main__":
+    main()
