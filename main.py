@@ -21,6 +21,8 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True)
     evaluation = commands.add_parser("evaluate", help="Replay frozen multi-game role and team benchmarks")
     evaluation.add_argument("--config", type=Path, default=Path("configs/multigame.json"))
+    evaluation.add_argument("--diagnostic", choices=["detection-budget"],
+                            help="Run the frozen E-BARD player miss audit only")
     commands.add_parser("fetch-yolox", help="Download and verify OpenCV Zoo YOLOX-S weights")
     commands.add_parser("fetch-basketball", help="Download verified basketball YOLOX-M weights")
     check = commands.add_parser("sam-check", help="Check SAM imports, CUDA and local weights")
@@ -285,7 +287,10 @@ def main(argv=None):
     parser = arguments()
     args = parser.parse_args(argv)
     if args.command == "evaluate":
-        from evaluation.multigame import run as evaluate
+        if args.diagnostic == "detection-budget":
+            from evaluation.detection_budget import run as evaluate
+        else:
+            from evaluation.multigame import run as evaluate
         try:
             evaluate(args.config)
         except (OSError, KeyError, ValueError, TypeError) as exc:
