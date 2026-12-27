@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "seed": 5729,
+  "history": "history.json",
+  "history_sha256": "",
+  "history_reviewed_by": "",
+  "history_complete": false,
+  "selection": "selection.json",
+  "selection_sha256": "",
+  "games": [],
+  "old_ball_manifest": "",
+  "old_role_manifest": "",
+  "old_game_ids": "",
+  "assets": {
+    "player": "",
+    "native": "",
+    "ebard": "",
+    "tables": "",
+    "policy": ""
+  }
+}
