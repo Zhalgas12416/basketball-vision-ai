@@ -62,3 +62,46 @@ absences), no >2 pp visible recall drop vs native (>=118/460) or control,
 good implies no incremental-data evidence. Fresh held-source/fold pooled
 10/46 and prospective validation remain outstanding, no adoption from
 one fold. Stop after this trial, irrespective of success; no extra fit.
+
+## Completed approved run — one fold, NO-GO for adoption
+
+| Game 4 original positive crop result at 0.35 | Native prior | Control | New-label treatment |
+|---|---:|---:|---:|
+| Correct visible | 127/460 | 183/460 | 241/460 |
+| Correct partial | 0/29 | 0/29 | 4/29 |
+| Correct total | 127/489 (26.0%) | 183/489 (37.4%) | 245/489 (50.1%) |
+| Precision (original + 20 verified negatives) | Not recomputed per group | 36.38% | 48.51% |
+| Verified negative alarms | 0/20 | 16/20 | 16/20 |
+| New held positives, separately | Not replayed | 3/18 | 6/18 |
+| New held partial | Not replayed | 0/6 | 1/6 |
+
+0.42: treatment counts unchanged; control has one fewer old visible false
+positive. Four historical unconfirmed absences alarmed for both, separately.
+No operating-threshold tuning. The treatment gained 62 aggregate old
+positive hits over control, +12.68 pp recall; no rowwise paired recovery
+claim. Original baseline exact 127/489 at 0.35, +24.13 pp versus it. Partial
+4/29 (<6 gate) plus 1/6 new is a first improvement on these crops, but
+the 80% precision and background gates failed badly. **No deployment or
+further training under this approval.** The background-only masking
+hypothesis allows too much objectness outside annotated targets; this is
+a plausible explanation, not a proven isolated causal factor.
+
+Control 300 updates in 42.969s, 512 MiB reserved; treatment 300 in 31.703s,
+514 MiB reserved; held-source inference 16.594s / 14.875s. No simultaneous
+models. End losses 1.413/2.318, not directly accuracy metrics. Exact
+identical initialization and source/visibility sampling policy, but
+posthoc deterministic schedule comparison found only 137/300 identical
+background draws and 44/300 identical positive draws because shared RNG
+consumption depends on available pool length. This weakens causal
+attribution of improvement to extra rows alone. Both arms used all 15
+unique verified training backgrounds. Old-only vs new-label draw exposure
+recorded; new labels appeared in 74/300 treatment positives (60 partial,
+14 visible). Distinct positive training rows 101 vs 112. Future matched
+design should precompute common background schedule with an independent
+RNG and paired old-positive replacement slots; do not replay this trial
+just to repair design.
+
+Local private report SHA-256
+`8b2a4c2a1bc615296a4a71225fe8674034aebed2ed85a5c5ad9670fddbad112f`.
+Weights and source images remained local. CPU smoke and actual GPU result
+verified through normal Torch runtime; no App Control bypass.
