@@ -1,0 +1,86 @@
+{
+  "ball": {
+    "absent_fpr_increase_pp": 5,
+    "center_tolerance_px": 16,
+    "ebard_cut": 0.5149248838424683,
+    "ebard_sha256": "5201171a4e76e770d26b52455981bdabc4595fc74dcf65cd664bcf73e634b230",
+    "fallback": "only when native abstains",
+    "final_recall": 0.75,
+    "native_tile_cut": 0.42,
+    "precision_floor": 0.8,
+    "recall_gain_pp": 5,
+    "tiles": [
+      [
+        0,
+        0,
+        640
+      ],
+      [
+        640,
+        0,
+        640
+      ],
+      [
+        1280,
+        0,
+        640
+      ],
+      [
+        0,
+        440,
+        640
+      ],
+      [
+        640,
+        440,
+        640
+      ],
+      [
+        1280,
+        440,
+        640
+      ]
+    ]
+  },
+  "base": "c5fe1c757b00653996a5787bfbcb89a5434e5db5",
+  "cutoff_utc": "2026-12-29T00:00:00Z",
+  "data": {
+    "ball_absent_min": 100,
+    "ball_positives_min": 200,
+    "blind_labels": true,
+    "continuous_clips_separate": true,
+    "new_games_min": 3,
+    "partial_target": 30,
+    "player_frames_per_game": [
+      40,
+      50
+    ],
+    "player_observations_min": 1000,
+    "source_hash_disjoint": true
+  },
+  "evaluation": "Use unchanged v1 sampler, blind labels, quotas, assets, thresholds and metrics. No retuning or production adoption.",
+  "evidence": "Reviewer must attest completed game, official final result, offset-aware actual start, canonical local fixture and time zone, full recording origin, identity and rights. No upload or schedule proxies.",
+  "history": "Retain pinned prior exposures including unresolved records. Reject known collisions. Never certify v1 history.",
+  "limits": [
+    "no retuning on new evaluation data",
+    "no production change or paid API or training without review",
+    "local private footage and caches only"
+  ],
+  "player": {
+    "baseline_combined": 0.6,
+    "baseline_reference_losses": 0,
+    "calibrated_full_floor": 0.15,
+    "extra_role_cut": 0.24172594571122372,
+    "final_recall": 0.9,
+    "intermediate_recall": 0.85,
+    "match_iou": 0.5,
+    "precision_floor": 0.6744,
+    "rescue_duplicate_iou": 0.5,
+    "selection": "preserve baseline, append in descending original confidence if IoU < .5 against every kept box; score additions only in full union context"
+  },
+  "publication": "GitHub draft PR with these bytes must predate cutoff. Otherwise invalid.",
+  "receipt_sha256": "1c16c22964391291d2b19d6872edf844b0c762313e1be87c061e59770389f3d1",
+  "scope": "Actual game start strictly after cutoff. Temporal holdout only. No team, player or venue independence claim.",
+  "seed": 5729,
+  "version": 2
+}
