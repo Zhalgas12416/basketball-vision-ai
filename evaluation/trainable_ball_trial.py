@@ -62,7 +62,7 @@ def obj_terms(logits, targets, positive, *, full_positive=False):
     losses=F.binary_cross_entropy_with_logits(logits.float(),targets.float(),reduction="none")
     weight=fg.float()+neg.float()*(n_fg/n_bg)
     if full_positive:
-        weight=weight+(positive[:,None] & ~fg).float()
+        weight=weight+float(full_positive)*(positive[:,None] & ~fg).float()
     return losses*weight
 
 
