@@ -98,9 +98,10 @@ class Decisions:
 
 
 class Review:
-    def __init__(self, app, directory=None):
+    def __init__(self, app, directory=None, *, image_loader=image):
         self.store = Decisions() if directory is None else Decisions(directory)
         self.app = app
+        self.image_loader = image_loader
         app.clear()
         root = app.root
         self.i = self.store.pending() or 0
@@ -150,7 +151,7 @@ class Review:
     def show(self, i):
         item = self.store.items[i]
         row = item["row"]
-        im = Image.fromarray(image(row)[:, :, ::-1])
+        im = Image.fromarray(self.image_loader(row)[:, :, ::-1])
         self.i = i
         self.im = im
         self.pt = int(row["u"]), int(row["v"])
