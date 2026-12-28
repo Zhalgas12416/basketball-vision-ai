@@ -149,6 +149,7 @@ class Studio:
         )
         button(card, "Open annotations.json...", self.browse).pack(fill="x")
         button(card, "Review hard-negative patches...", self.review_hard_negatives).pack(fill="x", pady=(7, 0))
+        button(card, "Review active-ball candidate roles...", self.review_ball_roles).pack(fill="x", pady=(7, 0))
         if (HOME.parent / "b3" / "queue.json").exists():
             button(card, "Review basketball boxes", self.review, True).pack(fill="x",pady=(7,0))
         if (HOME.parent / "b3_game3" / "queue.json").exists():
@@ -171,6 +172,13 @@ class Studio:
             directory = filedialog.askdirectory(title="Select pinned hard-negative review folder")
         if directory:
             HardNegativeReview(self, directory, queue_pin, receipt_pin)
+
+    def review_ball_roles(self, directory=None, panel_pin=None, receipt_pin=None):
+        from evaluation.active_ball_role import RoleView
+        if directory is None:
+            directory = filedialog.askdirectory(title="Select pinned candidate-role panel")
+        if directory:
+            RoleView(self, directory, panel_pin, receipt_pin)
 
     def review_game3(self):
         from evaluation.box_review import Review
@@ -525,13 +533,23 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hard-negative-queue", type=Path)
+    parser.add_argument("--active-ball-panel", type=Path)
+    parser.add_argument("--panel-sha256")
     parser.add_argument("--queue-sha256")
     parser.add_argument("--receipt-sha256")
     args = parser.parse_args()
-    if (args.queue_sha256 or args.receipt_sha256) and not args.hard_negative_queue:
+    if args.hard_negative_queue and args.active_ball_panel:
+        parser.error("Select one review mode")
+    if args.panel_sha256 and not args.active_ball_panel:
+        parser.error("Panel pin requires --active-ball-panel")
+    if args.queue_sha256 and not args.hard_negative_queue:
+        parser.error("Queue pin requires --hard-negative-queue")
+    if args.receipt_sha256 and not (args.hard_negative_queue or args.active_ball_panel):
         parser.error("Pins require --hard-negative-queue")
     root = tk.Tk()
     studio = Studio(root)
     if args.hard_negative_queue:
         studio.review_hard_negatives(args.hard_negative_queue, args.queue_sha256, args.receipt_sha256)
+    if args.active_ball_panel:
+        studio.review_ball_roles(args.active_ball_panel, args.panel_sha256, args.receipt_sha256)
     root.mainloop()
