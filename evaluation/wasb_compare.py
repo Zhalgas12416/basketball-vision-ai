@@ -31,7 +31,7 @@ def pinned(path, digest):
     return data
 
 
-def peak(hm):
+def component(hm, pixel_scale):
     # Official concomp with heatmap mass, first-frame online selection.
     require(hm.shape == (288, 512) and np.isfinite(hm).all(), "heatmap")
     n, ids = cv2.connectedComponents((hm > .5).astype(np.uint8))
@@ -42,8 +42,12 @@ def peak(hm):
         mass = w.sum()
         if mass > best:
             best = mass
-            point = [float(np.sum(axis * w) / mass * 3.75) for axis in (x, y)]
-    return point
+            point = [float(np.sum(axis * w) / mass * pixel_scale) for axis in (x, y)]
+    return best, point
+
+
+def peak(hm):
+    return component(hm, 3.75)[1]
 
 
 def native(raw, regions):
@@ -71,7 +75,7 @@ def triplet(j, ticks, step):
     return values
 
 
-def prepare(root):
+def prepare(root, transform=None):
     import av
     cache = root / "c2c-dot-topk-20261227-2321"
     spec = json.loads(pinned(cache/"sample.json", "9d55fa654815e8228a5e7389bdd1dfb8419f6a408c84f7a4697642f16a66f698"))
@@ -126,7 +130,7 @@ def prepare(root):
                     img = f.to_ndarray(format="bgr24")
                     if not seq:
                         require(hashlib.sha256(img).hexdigest() == digest, "pixel parity")
-                    seq.append(cv2.warpAffine(img, scale, (512,288), flags=cv2.INTER_LINEAR)[:,:,::-1])
+                    seq.append(transform(img) if transform else cv2.warpAffine(img, scale, (512,288), flags=cv2.INTER_LINEAR)[:,:,::-1])
                     if len(seq)==3:
                         break
                 require(len(seq)==3, "incomplete")
@@ -163,13 +167,7 @@ class Config(dict):
     __getattr__ = dict.__getitem__
 
 
-def run(root):
-    start = clock()
-    rows = prepare(root)
-    require(Counter(status(x,"native",16) for x in rows) ==
-            dict(hit=27, wrong=1, missing=32, alarm=1, tn=13), "C2D parity")
-    times = Counter(prepare=clock()-start)
-    print("Verified 74 native targets and 222 timestamps", flush=True)
+def infer(rows, times, accept, guard=None):
     t = clock()
     import torch
     import yaml
@@ -191,6 +189,8 @@ def run(root):
     std = torch.tensor([.229,.224,.225])[:,None,None]
     with torch.inference_mode():
         for i in range(0,len(rows),2):
+            if guard:
+                guard()
             batch = rows[i:i+2]
             t = clock()
             x = torch.from_numpy(np.stack([r["input"] for r in batch])).permute(0,1,4,2,3)
@@ -203,16 +203,35 @@ def run(root):
             times["forward" if i else "cold_forward"] += clock()-t
             t = clock()
             for r, hm in zip(batch, logits[:,0].sigmoid().cpu().numpy(),strict=True):
-                r["wasb"] = peak(hm)
+                accept(r, hm)
             times["post"] += clock()-t
+    if guard:
+        guard()
+    result = {}
+    result["gpu_mib"] = [torch.cuda.max_memory_allocated()/2**20,torch.cuda.max_memory_reserved()/2**20]
+    result["device"] = torch.cuda.get_device_name()
+    return result
+
+
+def accept_full(row, hm):
+    row["wasb"] = peak(hm)
+
+
+def run(root):
+    start = clock()
+    rows = prepare(root)
+    require(Counter(status(x,"native",16) for x in rows) ==
+            dict(hit=27, wrong=1, missing=32, alarm=1, tn=13), "C2D parity")
+    times = Counter(prepare=clock()-start)
+    print("Verified 74 native targets and 222 timestamps", flush=True)
+    gpu = infer(rows, times, accept_full)
     t = clock()
     result = {str(n):compare(rows,n) for n in (8,16,32)}
     for group in ("0","3","visible","partial","absent"):
         result[group] = compare([r for r in rows if group in (r["game"],r["state"])],16)
     result["pass"] = gate(result["16"])
     times["score"] = clock()-t
-    result["gpu_mib"] = [torch.cuda.max_memory_allocated()/2**20,torch.cuda.max_memory_reserved()/2**20]
-    result["device"] = torch.cuda.get_device_name()
+    result.update(gpu)
     primitive = [{k:v for k,v in r.items() if k not in ("input","target")} for r in rows]
     (ROOT/"predictions.json").write_text(json.dumps(primitive))
     times["wall"] = clock()-start
