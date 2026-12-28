@@ -100,3 +100,32 @@ start training without the required review.
 
 Updated command adds `--features <frozen-features.pt> --features-sha256 <pin>`.
 Actual CPU report verified counts; nine synthetic tests passed.
+
+## Frozen supplemental anchor selection (PLAN ONLY)
+
+The exact full raw cache reconstructs every old top-64 row byte-for-byte:
+max absolute difference zero over all 630 crops. Fixed deterministic
+selector picks up to four correct-IoU anchors per stride, highest IoU
+first, lower native raw index on ties, **only** for the 26 partial cases
+with no correct candidate in the original cache. It adds 79 anchors
+(19/6/1 newly supervised examples in games 4/1/3; 60/15/4 anchors),
+without replacing any existing anchors. No label-derived candidate index
+is used at inference. New source-specific fold counts:
+
+| Held game | Added training examples | Added training anchors |
+|---|---:|---:|
+| 4 | 7 | 19 |
+| 1 | 20 | 64 |
+| 3 | 25 | 75 |
+
+The plan is pinned locally, no model or new features extracted. Reuse
+the original cached features; if approved, extract only supplemental
+features from 26 images (one pass, exact index and logit parity).
+Control uses original feature data and fixed ten Adam steps at 0.001,
+treatment differs only by the added 79 training anchors as appropriate to
+each fold, and both use full 8,400-candidate held-source replay (not
+oracle evaluation). Report precision, visible/partial counts and
+paired outcomes; do not select checkpoints or tune thresholds post hoc.
+12 focused anchor-selection and audit tests passed.
+
+    python -m evaluation.partial_anchor_plan --manifest <manifest> --manifest-sha256 <pin> --baseline <baseline.pt> --baseline-sha256 <pin> --features <features.pt> --features-sha256 <pin> --model-sha256 <pin> --out <new local plan.json>
