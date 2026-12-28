@@ -40,3 +40,46 @@ no threshold sweep or deployment. 300 matched updates per arm, 10min
 cap per arm, abort if time budget cannot finish, no further training
 under this scope. No new data sources, C2Q, held-out assets, production
 changes, or private media/model weights upload.
+
+## Completed user-approved precision trial — adoption gate NO-GO
+
+All 57 complete crops verified exact reviewed pixels before fit; fixed
+schedule SHA-256 `93612bd4653f4d761535ac16623797afcd0d80c118a43852cc82a4d284a5091d`.
+GPU synthetic complete-positive smoke passed (6.313s cold / 0.219s
+warm;512MiB reserved, genuine update, exact reload). Two arms ran same
+300 batches, exact common sequence, same physical patches and initial
+checkpoint. Masked41.360s, complete33.828s train; 16.344s / 13.734s
+evaluations; 514MiB reserved for each. No simultaneous models.
+
+| Metric, original held Game 4 at .35 | Original native | Matched masked | Complete positive |
+|---|---:|---:|---:|
+| Native crop correct visible | 127/460 | 233/460 | 178/460 |
+| Correct partial | 0/29 | 4/29 | 0/29 |
+| Correct total / 489 | 127 (25.97%) | 237 (48.47%) | 178 (36.40%) |
+| Precision on old positives + verified backgrounds | per-group not recomputed | 47.02% | **86.83%** |
+| FP on old positives + verified backgrounds | not recomputed | 267 | **27** |
+| Verified background alarms | 0/20 | 15/20 | **1/20** |
+| New held positives separately | not replayed | 5/18 | 3/18 |
+| New held partial separately | not replayed | 0/6 | 0/6 |
+
+Complete-positive supervision reduces aggregate FP 240/267 (89.89%),
+background alarms 14/15, at the cost of 59 fewer correct original crops
+and 55/460 =11.96 pp visible recall loss relative to matched masked
+control. It remains +51 old positives (+10.43 pp recall) versus original
+native. At fixed .42 complete 172 correct/22 FP (88.66% precision),
+1/20 verified background alarms, no partials; masked unchanged.
+No threshold tuning. Unconfirmed old absences reported separately.
+**Precision and background gates passed, but partial and visible-recall
+retention failed. No simultaneous recall/precision success or adoption.**
+Unlike C2AJ, exactly identical schedule isolates loss-policy change.
+This is strong development evidence that background supervision drives
+false alarms; no claim of source-generalized success.
+A later trial could predeclare an intermediate verified-negative weight
+and/or partial-specific foreground weighting, but must use fresh
+source groups or prospectively locked evaluation; no sweep on this
+exposed game. Prefer additional verified complete partials before
+attempting more optimization.
+
+Local report SHA-256
+`6ce6a1ae149aadfbd9c9c38e0a439e1d2422f6b6a6dc5a679f7de6a58ac28d92`.
+The two checkpoints and exact source data remain local.
