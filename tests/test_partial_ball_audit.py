@@ -35,3 +35,14 @@ def test_aggregate_keeps_absent_separate_and_subgroups():
     assert p["0.35"]["losses"]["visible"]=={"hit":1}
     assert p["0.35"]["losses"]["partial"]=={"objectness":1}
     assert p["0.35"]["totals"]=={"tp":1,"fp":1,"fn":1}
+
+
+def test_training_eligibility_counts():
+    from evaluation.partial_ball_audit import training_eligibility
+    good=proposal().reshape(1,1,15)
+    bad=proposal(x=60).reshape(1,1,15)
+    raw=np.stack([good,bad,good])
+    boxes=np.stack([BOX,BOX,BOX])
+    result=training_eligibility(raw,boxes,["partial","partial","visible"],[0,1,2])
+    assert result["all:partial"]=={"examples":2,"with_positive":1,"positive_anchors":1,"negative_anchors":1}
+    assert result["all:visible"]["positive_anchors"]==1

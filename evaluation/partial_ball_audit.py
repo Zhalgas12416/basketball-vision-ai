@@ -64,6 +64,24 @@ def audit(raw,boxes,states,groups):
     return result
 
 
+def training_eligibility(raw,boxes,states,groups):
+    if not (len(raw)==len(boxes)==len(states)==len(groups)) or raw.ndim!=4 or raw.shape[-1]!=15:
+        raise ValueError("Misaligned top-candidate cache")
+    results=defaultdict(Counter)
+    for row,box,state,g in zip(raw,boxes,states,groups,strict=True):
+        xy,wh=row[...,:2],row[...,2:4]
+        valid=((xy>=0)&(xy<640)&(wh>0)&(wh<=640)).all(-1)
+        lo=np.clip(xy-wh/2,0,640);hi=np.clip(xy+wh/2,0,640)
+        over=np.maximum(np.minimum(hi,box[:2]+box[2:])-np.maximum(lo,box[:2]),0).prod(-1)
+        iou=over/np.maximum((hi-lo).prod(-1)+box[2:].prod()-over,1e-6)
+        positive=valid&(iou>=.5)
+        negative=valid&(iou<.2)&(row[...,5]>=.25)&(row[...,4]>=.01)
+        for key in (f"all:{state}",f"group{g}:{state}"):
+            c=results[key];c["examples"]+=1;c["with_positive"]+=int(positive.any())
+            c["positive_anchors"]+=int(positive.sum());c["negative_anchors"]+=int(negative.sum())
+    return {k:dict(v) for k,v in results.items()}
+
+
 def prior_replay(manifest,replay):
     if replay["differences"]:raise ValueError("Prior replay mismatch")
     g=manifest["split_plan"]["development"]
@@ -80,10 +98,10 @@ def prior_replay(manifest,replay):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for n in ("manifest","baseline","replay","out"):p.add_argument("--"+n,type=Path,required=True)
-    for n in ("manifest-sha256","baseline-sha256","replay-sha256","model-sha256"):p.add_argument("--"+n,required=True)
+    for n in ("manifest","baseline","replay","features","out"):p.add_argument("--"+n,type=Path,required=True)
+    for n in ("manifest-sha256","baseline-sha256","replay-sha256","features-sha256","model-sha256"):p.add_argument("--"+n,required=True)
     a=p.parse_args()
-    for n in ("manifest","baseline","replay"):
+    for n in ("manifest","baseline","replay","features"):
         if file_sha(getattr(a,n))!=getattr(a,n+"_sha256"):raise ValueError("Input pin mismatch: "+n)
     m=json.loads(a.manifest.read_text())
     import torch
@@ -99,12 +117,18 @@ def main():
     result=audit(d["raw"].numpy(),d["boxes"].numpy(),states,groups)
     if result["0.35"]["totals"]!=dict(tp=174,fp=45,fn=452) or result["0.05"]["totals"]!=dict(tp=240,fp=110,fn=386):
         raise ValueError("Original baseline totals changed")
-    report=dict(scope="Exposed development crops, not independent or frame-level accuracy",
-                input_pins={n:getattr(a,n+"_sha256") for n in ("manifest","baseline","replay","model")},
+    feature=torch.load(a.features,map_location="cpu",weights_only=True)
+    if (feature["pin"]!=a.manifest_sha256 or feature["model"]!=a.model_sha256
+            or feature["groups"].tolist()!=groups or not torch.equal(feature["boxes"],d["boxes"])
+            or feature["raw"].shape!=(len(states),3,64,15)):
+        raise ValueError("Top-candidate cache alignment mismatch")
+    eligibility=training_eligibility(feature["raw"].numpy(),feature["boxes"].numpy(),states,groups)
+    report=dict(training_eligibility=eligibility,scope="Exposed development crops, not independent or frame-level accuracy",
+                input_pins={n:getattr(a,n+"_sha256") for n in ("manifest","baseline","replay","features","model")},
                 stages=result,prior_frozen_head=prior_replay(m,json.loads(a.replay.read_text())))
     with a.out.open("x",encoding="utf-8") as f:json.dump(report,f,indent=2,allow_nan=False)
     print(json.dumps({"partial":{str(t):result[str(t)]["losses"]["partial"] for t in (.35,.05)},
-                      "objectness":result["0.35"]["max_correct_objectness"],
+                      "objectness":result["0.35"]["max_correct_objectness"],"training_eligibility":eligibility,
                       "prior_partial":{k:v for k,v in report["prior_frozen_head"].items() if k.startswith("partial:")}}))
 
 

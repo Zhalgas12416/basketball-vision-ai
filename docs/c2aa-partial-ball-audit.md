@@ -65,3 +65,38 @@ permission is implied by this document.
 
 8 synthetic tests passed; actual CPU audit reproduced original totals
 and the partial subgroup counts above. No private records committed.
+
+## Completed follow-up: previous training eligibility
+
+The top-64 objectness-per-stride cache is a censoring mechanism.
+The original full raw cache has 35/46 partials with correct boxes, but
+the actual input to the prior frozen head fit retains positive IoU≥.50
+anchors for only **9/46**. Of the 35 geometrically reachable partial
+examples, 26 (74.3%) were absent from training's positive candidates.
+
+| State/source | Crops | Crops with positive anchors | Positive anchors | Negative anchors |
+|---|---:|---:|---:|---:|
+| Visible (all) | 580 | 361 | 3,277 | 1,306 |
+| Partial game 4 | 29 | 2 | 5 | 56 |
+| Partial game 1 | 14 | 6 | 25 | 10 |
+| Partial game 3 | 3 | 1 | 1 | 0 |
+| Partial (all) | 46 | 9 | 31 | 66 |
+
+Partial anchors are 31/(3277+31)=0.94% of the eligible positive
+training anchors despite 46/626=7.35% of positive images. Loss
+reweighting alone cannot recover the 26 omitted inputs. In a future
+matched experiment, include known IoU≥.50 anchors **only in the
+training partition**, alongside the unchanged original candidates,
+with a deterministic per-image/per-stride cap. Preserve same optimizer
+steps, initialization, and held-game full-output evaluation. No
+reference location is supplied at inference. This changes training
+supervision, not runtime ranking. First verify sparse/full anchor
+indices and feature/logit parity. Cheap extraction need only touch
+the 26 partially visible training-eligible images with missing
+positive candidates (all 35 reachable if comparing anchors per image);
+use the current local model and cache; one GPU stage. Reject any model
+if false positive/precision or partial-recovery gates fail. Do not
+start training without the required review.
+
+Updated command adds `--features <frozen-features.pt> --features-sha256 <pin>`.
+Actual CPU report verified counts; nine synthetic tests passed.
