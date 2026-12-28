@@ -77,3 +77,33 @@ This is routine planning only. No training, GPU inference, paid calls,
 default detector changes, or merge has occurred. Source-separated
 synthetic tests and prior review UI tests: 24 passed. The actual
 manifest planner ran successfully on all 35 reviewed negatives.
+
+## Exact-patch CPU preflight (completed, no-go for fitting)
+
+After freezing the above gate, tested the unchanged pinned ONNX detector
+once on each of the 35 verified native patches with OpenCV CPU DNN and
+the original model decoding. The linked nomination views are not
+necessarily the same as these exact cropped regions.
+
+| Confidence | Alarms / 35 |
+|---|---:|
+| 0.05 | 6 |
+| 0.35 | 0 |
+| 0.42 | 0 |
+
+All six alarms at 0.05 were from hard nominations (four game 4, two game 3);
+no alarms among 19 background patches. Wall time 15.34 s, setup 0.16 s,
+forward+decode 14.14 s, median 0.394 s per patch. No comparable GPU timing.
+The predeclared stop rule (<3 at 0.35) fired. **Do not fit the new head**.
+This is a selected and small patch-level diagnostic, not a full-frame
+false-alarm rate. The verified negative labels are reusable for later
+training, but there is no primary-threshold error to recover on this
+particular cohort. A separate game-ball/other-ball context reference and
+coverage of difficult positive balls are higher-value next directions.
+The local raw outputs are cached, no repeat inference necessary.
+
+    python -m evaluation.negative_preflight --plan <plan.json> --plan-sha256 <pin> --queue-dir <review-folder> --model <pinned-onnx> --out <new-dir>
+    python -m pytest -q tests/test_negative_preflight.py tests/test_negative_fold_plan.py
+
+13 focused planner/preflight tests passed. No GPU use, model update,
+or production change.
