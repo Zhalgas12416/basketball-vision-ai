@@ -43,7 +43,7 @@ def pinned(path,digest):
     return json.loads(path.read_bytes())
 
 
-def obj_terms(logits, targets, positive):
+def obj_terms(logits, targets, positive, *, full_positive=False):
     """Per-anchor weights: unknown cells get zero direct gradient.
 
     The upstream sums and divides by max(num_fg,1). Normalize the verified
@@ -60,10 +60,13 @@ def obj_terms(logits, targets, positive):
     n_bg=neg.sum().clamp(min=1).float()
     # float32 BCE even when forward uses autocast; ignored gradients exactly zero
     losses=F.binary_cross_entropy_with_logits(logits.float(),targets.float(),reduction="none")
-    return losses*(fg.float()+neg.float()*(n_fg/n_bg))
+    weight=fg.float()+neg.float()*(n_fg/n_bg)
+    if full_positive:
+        weight=weight+(positive[:,None] & ~fg).float()
+    return losses*weight
 
 
-def create_model(upstream, weights):
+def create_model(upstream, weights, *, full_positive=False):
     from yolox.models import YOLOX, YOLOPAFPN, YOLOXHead
     import inspect
     require(Path(inspect.getfile(YOLOXHead)).resolve()==(upstream/"yolox/models/yolo_head.py").resolve(),"Wrong upstream module")
@@ -89,7 +92,7 @@ def create_model(upstream, weights):
                 require(logits.shape==targets.shape and logits.shape[1:]==(1,) and logits.shape[0]%b==0,
                         "Unexpected upstream objectness call")
                 self.foreground=int((targets==1).sum().item())
-                return obj_terms(logits.reshape(b,-1),targets.reshape(b,-1),self.positive).reshape_as(logits)
+                return obj_terms(logits.reshape(b,-1),targets.reshape(b,-1),self.positive,full_positive=full_positive).reshape_as(logits)
             if self.calls!=2:raise RuntimeError("Unexpected upstream class BCE call")
             return F.binary_cross_entropy_with_logits(logits.float(),targets.float(),reduction="none")
 
@@ -262,14 +265,14 @@ def synthetic():
             (c,pack_boxes([[305,265,30,30],[120,420,20,20]]),{"box":[305,265,30,30]})]
 
 
-def smoke(base,mode):
+def smoke(base,mode,*,full_positive=False):
     seed_all();device=torch.device(mode)
     if mode=="cuda":init_gpu()
     else:torch.set_num_threads(4)
     run=base/"c2aj/runs/c2aj"
-    model=create_model(run/"upstream",run/"yolox_s.pth").to(device)
+    model=create_model(run/"upstream",run/"yolox_s.pth",full_positive=full_positive).to(device)
     opt=torch.optim.SGD(model.parameters(),lr=0.0005,momentum=.9,weight_decay=5e-4)
-    scaler=torch.amp.GradScaler("cuda",init_scale=128.0,growth_interval=100000,enabled=mode=="cuda")
+    scaler=torch.amp.GradScaler("cuda",init_scale=16.0 if full_positive else 128.0,growth_interval=100000,enabled=mode=="cuda")
     data=synthetic();before=model.head.obj_preds[0].weight.detach().clone()
     # Positive + verified negative, then multi-ball + verified negative.
     ts=[]
@@ -287,7 +290,7 @@ def smoke(base,mode):
     parameters=sum(p.numel() for p in model.parameters())
     del model,opt,scaler,before
     if mode=="cuda":torch.cuda.empty_cache()
-    model2=create_model(run/"upstream",run/"yolox_s.pth").to(device);model2.load_state_dict(state,strict=True);model2.eval()
+    model2=create_model(run/"upstream",run/"yolox_s.pth",full_positive=full_positive).to(device);model2.load_state_dict(state,strict=True);model2.eval()
     with torch.no_grad():
         z=model2(check).cpu()
         require(torch.equal(y,z),"Non-deterministic reload")
