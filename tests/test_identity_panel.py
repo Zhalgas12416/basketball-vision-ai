@@ -149,3 +149,10 @@ def test_panel_gate_requires_enough_multicrop_evidence_and_guardrails():
     for crop in p["cases"][59]["crops"]:
         c["predictions"][crop["crop_id"]] = "8"
     assert not score_panel(p,ref,b,c)["diagnostic_gate"]
+
+
+def test_reference_draft_is_rejected_even_if_complete():
+    p,ref,b,c = fixture()
+    ref["draft"] = True
+    with pytest.raises(ValueError, match="draft"):
+        score_panel(p,ref,b,c)

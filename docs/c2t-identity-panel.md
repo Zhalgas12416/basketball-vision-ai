@@ -116,3 +116,48 @@ panel pin mismatch, malformed output, conflicting reads and safety gates.
 Full offline CPU regression: 636 tests and 244 subtests passed, four training
 environment checks skipped. The actual metadata-only selector ran
 successfully; no source video, crops, inference, model files or labels used.
+
+## Local blinded review and reader tools (optional)
+
+After confirming source-use permission, prepare the review package from the
+**exact** matching recording (never the excluded source/derivatives). The
+tool checks the independent panel pin and source SHA-256 before opening the
+video, verifies native frame IDs and timestamps, writes only native player
+crops into a new local ignored directory, and records per-crop hashes.
+No images are sent to a service. Open the generated review.html locally.
+The page has no network dependencies and contains no model predictions.
+Each case must be explicitly saved; export a local draft to resume later,
+or a complete reference once all cases are reviewed. The scorer rejects
+files marked as drafts. This is a human annotation tool, not automatic truth.
+
+```powershell
+python -m evaluation.identity_review --panel runs/c2t/panel.json --panel-sha256 "$panelPin" --video "$approvedVideo" --video-sha256 "$recordingPin" --out runs/c2t/local-review
+```
+
+Only after the independent reviewer reference has been frozen, run the
+readers separately, using identical verified source crops. Never expose the
+prediction output to the reviewer. The candidate runner requires a local
+model-tree hash, disables Hugging Face/Transformers online access, uses the
+existing 4-bit single-tile load and batches of at most two, and clears CUDA
+cache afterward. Do not run other GPU inference concurrently. Establish and
+retain the local model hash before candidate execution. The CPU baseline
+uses the frozen dark-first, light-on-abstention path on the native body crop.
+The candidate uses the existing 16–46% torso fraction of the clamped native
+body crop; if too small it abstains. Both consume the same original selected
+observation, not the historical scheduler. The output includes raw *adapter*
+returns (not the underlying VLM generated tokens/logits), invalid returns,
+valid prediction mapping, and timing. Keep both output JSONs private.
+
+```powershell
+python -m evaluation.identity_readers --mode baseline --panel runs/c2t/panel.json --panel-sha256 "$panelPin" --receipt runs/c2t/local-review/receipt.json --crops runs/c2t/local-review --video-sha256 "$recordingPin" --out runs/c2t/baseline.json
+python -m evaluation.identity_readers --print-model-pin "$localSmolVLM2"
+python -m evaluation.identity_readers --mode candidate --panel runs/c2t/panel.json --panel-sha256 "$panelPin" --receipt runs/c2t/local-review/receipt.json --crops runs/c2t/local-review --video-sha256 "$recordingPin" --model "$localSmolVLM2" --model-sha256 "$modelPin" --out runs/c2t/candidate.json
+```
+
+The local reviewer and reader pipeline has been exercised on synthetic images
+only, including exact crop dimensions, timestamp mismatch, missing frames,
+malformed labels, image receipt tampering, path escapes,
+batch cap, actual CPU template invocation and simulated candidate outputs.
+No real footage, SmolVLM2 model, or CUDA inference was used in those tests.
+
+The combined focused suite now has 31 passing tests; the full offline CPU suite has 650 passes, 244 subtests and four training-environment skips. The actual legacy CPU reader ran against two synthetic crops and abstained on both. The candidate path was tested with injected synthetic outputs, not the actual model.

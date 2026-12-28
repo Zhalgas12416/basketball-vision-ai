@@ -130,6 +130,8 @@ def score_panel(panel, reference, baseline, candidate):
     for data in (reference, baseline, candidate):
         if data.get("panel_sha256") != pin:
             raise ValueError("Panel pin mismatch")
+    if reference.get("draft") is True:
+        raise ValueError("Reference is still a draft")
     if not isinstance(reference.get("reviewer"), str) or not reference["reviewer"].strip():
         raise ValueError("Missing independent reviewer")
     cases = panel["cases"]
