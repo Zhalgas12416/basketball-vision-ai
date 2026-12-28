@@ -55,3 +55,48 @@ Representative invocation, exact pins and local paths required:
 deterministic toy optimizer, full candidate objectness-only update,
 and gate. Actual CUDA/real fit/replay has not been run. No measured
 accuracy improvement yet.
+
+## Approved execution — no-go
+
+User approved the bounded fit. Initial extraction stopped before model
+inference because ONNX was missing from the selected Python path.
+Using the previously installed project ONNX 1.17.0 dependency resolved
+the missing import without new download, Windows policy change or bypass.
+Torch 2.10.0+cu128, OpenCV 4.14.0, NumPy 1.26.4, RTX 5060 Laptop.
+
+79 supplemental vectors from 26 crops passed exact anchor/logit checks:
+5.406 s, 866 MiB reserved. Three CPU control and treatment fits completed;
+each loss curve declined. Reproduced prior control weights to maximum
+absolute difference 2.98e-8; added positives per held fold 19/64/75,
+negative anchor counts unchanged. Full original/control replay parity
+passed at both thresholds. One shared 665-crop GPU feature pass,
+26.65 s and 846 MiB reserved. No new inference needed.
+
+| Arm | Visible TP @.35 | Partial TP /46 | Total FP | Added negative FP /35 | Visible TP @.05 | Partial TP /46 @.05 | Total FP @.05 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | 174 | 0 | 45 | 0 | 240 | 0 | 116 |
+| Matched control | 178 | 0 | 49 | 0 | 246 | 0 | 125 |
+| Added anchors | 178 | 0 | 49 | 0 | 246 | 0 | 125 |
+
+Control and treatment aggregate counts are identical in every
+source/state/threshold/status subgroup (individual predictions are not
+proven identical). The new negative alarms at .05 are 6/35 original and
+8/35 control/treatment. Primary partial-recovery gate fails, and precision
+does not exceed the original model. **No adoption; end this fit.**
+
+Post-hoc CPU diagnostic, not a tuning step: on the 79 supplemental
+correct anchors scored in their respective held-source heads,
+original/control/treatment median objectness 0.00001645/0.00001800/
+0.00001868; maxima .005607/.006627/.006714. Median treatment-control
+logit shift .01795, range -.00870 to .10756. This is a tiny effect, far
+below even the .05 threshold. Correct-anchor inclusion alone did not
+supply enough signal under the frozen 10-step linear-head objective.
+A different objective/deeper representation is an untested hypothesis;
+do not infer it will work. No further fitting or threshold search.
+
+Independent source-only cloud full headless regression of the prepared
+exact C2AB stack: 694 passed, 6 environment-related skips (Torch and
+desktop display unavailable), 1 desktop-only blind Studio deselected,
+244 subtests, 204.26 s. 16 local focused CPU tests including Torch
+already verified. No source labels, weights, media or generated
+predictions uploaded. No production or main change.
