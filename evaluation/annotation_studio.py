@@ -148,6 +148,7 @@ class Studio:
             fill="x", pady=15
         )
         button(card, "Open annotations.json...", self.browse).pack(fill="x")
+        button(card, "Review hard-negative patches...", self.review_hard_negatives).pack(fill="x", pady=(7, 0))
         if (HOME.parent / "b3" / "queue.json").exists():
             button(card, "Review basketball boxes", self.review, True).pack(fill="x",pady=(7,0))
         if (HOME.parent / "b3_game3" / "queue.json").exists():
@@ -163,6 +164,13 @@ class Studio:
                 "Resume latest   /   " + recent[0].parent.name,
                 lambda: self.open(recent[0]),
             ).pack(fill="x", pady=(7, 0))
+
+    def review_hard_negatives(self, directory=None, queue_pin=None, receipt_pin=None):
+        from evaluation.hard_negative_studio import HardNegativeReview
+        if directory is None:
+            directory = filedialog.askdirectory(title="Select pinned hard-negative review folder")
+        if directory:
+            HardNegativeReview(self, directory, queue_pin, receipt_pin)
 
     def review_game3(self):
         from evaluation.box_review import Review
@@ -514,6 +522,16 @@ class Studio:
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hard-negative-queue", type=Path)
+    parser.add_argument("--queue-sha256")
+    parser.add_argument("--receipt-sha256")
+    args = parser.parse_args()
+    if (args.queue_sha256 or args.receipt_sha256) and not args.hard_negative_queue:
+        parser.error("Pins require --hard-negative-queue")
     root = tk.Tk()
-    Studio(root)
+    studio = Studio(root)
+    if args.hard_negative_queue:
+        studio.review_hard_negatives(args.hard_negative_queue, args.queue_sha256, args.receipt_sha256)
     root.mainloop()
