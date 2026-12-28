@@ -23,7 +23,7 @@ def run(base,out):
     require(torch.equal(grads[2],grads[0]+WEIGHT*(grads[1]-grads[0])),"Intermediate gradient mismatch")
     d,s=verified(base,300)
     parent=base/"c2al/runs/c2al/trial/schedule.json"
-    require(file_sha(parent)==SCHEDULE and json.loads(parent.read_bytes())==s,"Matched schedule changed")
+    require(file_sha(parent)==SCHEDULE and json.loads(parent.read_bytes())==json.loads(json.dumps(s)),"Matched schedule changed")
     out.mkdir(parents=True,exist_ok=False)
     seed_all();init_gpu();dev=torch.device("cuda");root=base/"c2aj/runs/c2aj"
     model=create_model(root/"upstream",root/"yolox_s.pth",full_positive=WEIGHT).to(dev)
