@@ -17,6 +17,8 @@ from evaluation import confidence, detection_budget
 from evaluation.role_detector_cache import MATCH_IOU, match_detections
 from evaluation.team_cache import digest
 
+STUDIO_PIN = "99ff1fd94ad28083be67ac8998ad33da185d62f8f44bac1efdf02017dfee4320"
+GAMES_PIN = "9adb361b5b44e36bceb64709396b6842b86c924f7be84b002fe8cc110eb38ea6"
 LOCK = "21566e4008ceab2b1c70b2363f6de42f5873d326d99dee1b3b1e0a65e042172c"
 
 
@@ -261,15 +263,34 @@ def checked_path(root, value):
     return path
 
 
+def protocol_id(cfg):
+    if cfg["version"] == 2:
+        from evaluation.time_forward import binding
+
+        return binding(cfg)
+    return LOCK
+
+
+def cache_dir(root, cfg, pin):
+    return root / (("cache-v2-" if cfg["version"] == 2 else "cache-") + pin)
+
+
 def registry(root, cfg):
-    require(cfg["history_complete"] is True, "Unverified inspection history")
-    known(cfg["history_reviewed_by"])
-    path = checked_path(root, cfg["history"])
-    history = read(path, cfg["history_sha256"])
+    temporal = cfg.get("version") == 2
+    if temporal:
+        from evaluation.time_forward import check_registry
+
+        history = check_registry(root, cfg)
+    else:
+        require("freeze" not in cfg, "Temporal manifest requires v2")
+        require(cfg["history_complete"] is True, "Unverified inspection history")
+        known(cfg["history_reviewed_by"])
+        path = checked_path(root, cfg["history"])
+        history = read(path, cfg["history_sha256"])
     # The studio manifest has four known recordings, including the old holdout.
     old = read(
         checked_path(root, cfg["old_ball_manifest"]),
-        "99ff1fd94ad28083be67ac8998ad33da185d62f8f44bac1efdf02017dfee4320",
+        STUDIO_PIN,
     )["split_plan"]
     require(
         set(old["development"] + old["test"]) <= {g["sha256"] for g in history},
@@ -284,8 +305,7 @@ def registry(root, cfg):
     }
     ids = checked_path(root, cfg["old_game_ids"]).read_text().strip().splitlines()
     require(
-        hashlib.sha256("\n".join(ids).encode()).hexdigest()
-        == "9adb361b5b44e36bceb64709396b6842b86c924f7be84b002fe8cc110eb38ea6",
+        hashlib.sha256("\n".join(ids).encode()).hexdigest() == GAMES_PIN,
         "Wrong prior IDs",
     )
     for game in cfg["games"]:
@@ -305,7 +325,8 @@ def registry(root, cfg):
             not exposed.intersection(re.findall(r"[0-9]+", game["game_id"])),
             "Exposed E-BARD game",
         )
-    independent(history, cfg["games"])
+    if not temporal:
+        independent(history, cfg["games"])
 
 
 def video(path):
@@ -397,7 +418,7 @@ def prepare(path, planning=False):
     root = path.parent
     cfg = read(path)
     require(
-        cfg["version"] == 1
+        cfg["version"] in (1, 2)
         and type(cfg["seed"]) is int
         and len(cfg["games"]) >= D["new_games_min"],
         "Need at least three independent games",
@@ -406,7 +427,7 @@ def prepare(path, planning=False):
     paths = [checked_path(root, g["video"]) for g in cfg["games"]]
     selection = {
         "seed": cfg["seed"],
-        "protocol": LOCK,
+        "protocol": protocol_id(cfg),
         "games": [
             sample(file, g, cfg["seed"])
             for file, g in zip(paths, cfg["games"], strict=True)
@@ -621,9 +642,9 @@ def main(argv=None):
     if args.action == "preflight":
         print("Frozen assets verified")
         return
-    out = path.parent / ("cache-" + pin)
+    out = cache_dir(path.parent, cfg, pin)
     identity = {
-        "protocol": LOCK,
+        "protocol": protocol_id(cfg),
         "manifest": pin,
         "assets": pins,
         "backend": "opencv-cpu",

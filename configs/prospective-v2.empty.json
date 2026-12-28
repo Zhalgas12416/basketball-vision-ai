@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "seed": 5729,
+  "history": "history.json",
+  "history_sha256": "4f68e2fd8f5e693136450219446a7648d7d6a0aff0c475182f83ca873fd93cf9",
+  "history_reviewed_by": "",
+  "history_complete": false,
+  "selection": "selection-v2.json",
+  "selection_sha256": "",
+  "games": [],
+  "old_ball_manifest": "",
+  "old_role_manifest": "",
+  "old_game_ids": "",
+  "assets": {
+    "player": "",
+    "native": "",
+    "ebard": "",
+    "tables": "",
+    "policy": ""
+  },
+  "freeze": "a7bcdf74ac8a49c3cf62b5ff860312bb568b1df5ec56320093c492e7f54c5b2e"
+}

@@ -172,12 +172,15 @@ def sources(path):
     )
     cfg = p.read(path)
     require(
-        cfg["version"] == 1
+        cfg["version"] in (1, 2)
         and type(cfg["seed"]) is int
         and len(cfg["games"]) >= p.D["new_games_min"],
         "Need three independent games",
     )
     unlabelled(path, cfg)
+    if cfg["version"] == 2:
+        p.registry(path.parent, cfg)
+        return cfg
     for game in cfg["games"]:
         if not game.get("sha256"):
             game["sha256"] = p.digest(p.checked_path(path.parent, game["video"]))
@@ -232,13 +235,15 @@ class Session:
         )
         frozen = p.read(self.selection, self.sha)
         require(
-            frozen["protocol"] == p.LOCK
+            frozen["protocol"] == p.protocol_id(cfg)
             and frozen["seed"] == cfg["seed"]
             and len(frozen["games"]) == len(cfg["games"]),
             "Wrong protocol or games",
         )
         self.games = frozen["games"]
-        self.dest = self.root / ("blind-" + self.sha)
+        self.dest = self.root / (
+            ("blind-v2-" if cfg["version"] == 2 else "blind-") + self.sha
+        )
         self.dest.mkdir(exist_ok=True)
         require(self.dest.resolve().parent == self.root, "Unexpected draft path")
         self.frames, self.paths, self.rows = [], [], []
