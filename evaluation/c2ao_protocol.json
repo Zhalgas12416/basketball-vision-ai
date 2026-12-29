@@ -1,0 +1,19 @@
+{
+  "id": "C2AO-synthetic-preparation-v1",
+  "after_utc": "2026-12-29T07:22:00Z",
+  "arms": {
+    "AJ-treatment": "7ee1131321d08f0fc6616e8a08c6dcff0c9ab0dffedc3124371c74d75cdc8ab8",
+    "AL-complete": "17deac915d8e6770164d4effd544014f5839732255633af567ff30d5d36dcc95"
+  },
+  "width": 1920, "height": 1080, "side": 640,
+  "x": [0, 512, 1024, 1280], "y": [0, 440],
+  "order": "y then x then raw index; first wins ties",
+  "input": "native BGR uint8 to float32 CHW, no resizing or normalization",
+  "selection": "highest valid float32 objectness times ball probability across all tiles; unclipped decoded center plus origin",
+  "confidence": 0.35, "radii": [8, 16, 32], "primary": 16,
+  "games": 3, "positives": 200, "absences": 100,
+  "min_precision": 0.8, "min_recall": 0.6, "max_alarm": 0.05,
+  "seed": 5729,
+  "sampling": "freeze cohort and counts before blind sampling with prospective.sample; use every selected row, no adaptive additions",
+  "real_collection": false
+}
