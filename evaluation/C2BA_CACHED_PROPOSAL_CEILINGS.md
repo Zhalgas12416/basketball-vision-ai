@@ -1,0 +1,14 @@
+# C2BA: ceilings of cached specialist proposals
+
+Question: after C2AZ failed, is it worth tuning ranking, seams or NMS rather than obtaining additional reliable proposals? This is a read-only audit of pinned C2AX outdoor and C2AY indoor caches. No model calls, no changed thresholds, no new video decode, no new validation set. Each source has 25 frames and 250 player annotations. Ball references are published positive locations; visibility/absence unknown. For ball we measure the maximum possible 16px hit count from already retained per-tile top detections before/after seam rejection and compare the existing global winner. For players, maximum-cardinality bipartite matching at fixed IoU >= .5 yields an optimistic upper bound, ignoring false positives and confidence. Local caches include only post-threshold, post-within-tile NMS outputs, not raw detector proposals.
+
+| Source | Ball per-tile before seam | Ball after seam | Global ball hits | Player pre-seam max | Post-seam max | Post-cross-tile-NMS max | Final predictions |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Outdoor C2AX | 2/25 | 2/25 | 2/25 | 242/250 | 240/250 | 239/250 | 378 |
+| Indoor C2AY | 4/25 | 4/25 | 4/25 | 225/250 | 224/250 | 222/250 | 466 |
+
+**Interpretation:** Even oracle global ball reranking adds zero hits from these surviving candidates; changing seam handling cannot add any either. This does NOT rule out recoverable raw proposals suppressed by within-tile selection/NMS or thresholds, because those were not cached. For indoor players, perfect matching before cross-tile NMS can only recover two existing matches after seam filtering; before seam filtering the maximum is exactly 90%, with zero margin. Reaching 90% recall and precision by proposal-only filtering of that pre-seam set would require keeping every one of those 225 matches and at most 25 false positives. On outdoor, the optimistic recall ceiling is 96.8%. Both independent transfer diagnostics demonstrate that filtering alone cannot reliably secure the joint target, especially on indoor panoramic footage. Do not sweep NMS on these exposed outputs.
+
+Next evidence needed: (1) independent, visibility/absence-labeled ball source with raw top-K/near-reference candidate accounting at fixed model thresholds, for separation of proposal vs ranking loss; (2) in-domain role/camera-labeled player source with held-out game separation and a detector/candidate-generation method that creates margin above 90% oracle recall, then geometry/role filtering measured on the same immutable outputs. No production changes. Current cached audit is a theoretical bound, not an achieved detection result.
+
+Verification: 13 CPU tests passed, including maximum matching reassignment/duplicates and explicit seam vs wrong-winner fixtures. Audit rerun in isolated checkout reproduced both aggregate counts. No weights, frames, model caches or annotation files committed.
