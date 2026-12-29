@@ -1,0 +1,11 @@
+# C2BL: approximate panorama court gate and cached .25 recovery
+
+**Gate failed.** C2BJ established raw proposal headroom (243/250 top100 oracle); C2AT/AU strong calibrated 3v3 results are not evidence of transfer to this panorama. Test one visual, static court polygon on the exposed C2AY indoor camera. Four fixed approximate white court-line intersections read from the unannotated 1920x332 first-frame thumbnail (SHA 14934149fa57b15c33d19105ea7a3632c4c2dcb00f88dd92020cf2bbf7c1dbc3): (25,292), (700,69), (1234,69), (1918,301), stretched to native 6242x1080. This is not a metric homography or surveyed court reference. Bbox footpoint accepted if signed distance >= -0.5 bbox height; generous margin for inbounds/position error. Fixed before prediction scoring. Using sealed C2BJ raw tensors: winner top100 per tile and fixed C2AU .25 <= score < .5, same seam constraints, append if IoU < .5 to all retained boxes. Preserve gated incumbents. No detector calls, fitting or threshold tuning. One-to-one IoU .5 assessment against original published player references; unmatched persons not necessarily nonplayers.
+
+| Policy | TP | FP | FN | Recall | Precision |
+|---|---:|---:|---:|---:|---:|
+| Specialist baseline | 222 | 244 | 28 | 88.8% | 47.64% |
+| Approximate court gate | 222 | 215 | 28 | 88.8% | 50.80% |
+| Court + fixed .25 recovery | 223 | 241 | 27 | 89.2% | 48.06% |
+
+Gate removes 29 false boxes with no baseline pair lost; 27 added candidates yield one additional TP and 26 FP; original matched pairs still retained. Frozen intermediate gate >=90% recall, >=80% precision, <=2 original matched pairs lost: failed. Boundary alone cannot distinguish officials, inactive players or others within/near court. The difference between calibrated S1 success and this approximate panorama result is not proof of geometry failure in all cameras. Avoid changing corners/thresholds on the exposed sample; audit retained false-positive roles and localization on a fixed blind sample, then use new independent evidence. 17 focused tests passed; 0.70s cached replay, zero inference. Only source, docs and tests; all source imagery and annotations local.
