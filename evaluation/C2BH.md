@@ -1,0 +1,12 @@
+# C2BH: prior role-classifier transfer on cached specialist detections
+
+**Frozen two-camera diagnostic failed.** C2AX/C2AY showed many unmatched specialist detections and C2BA established proposal ceilings. Test the already-fitted combined classifier from role_bench_01, no refit: original local model SHA 3ec1f1a002a18be39acb0225256963f2ec8ed9e898b27bc749db8aab9fb57629, exact saved threshold .25000000000000006. Its prior development used AI-assisted partial visual reference labels, not exhaustive independent detection evaluation. Existing C2AX 25 outdoor and C2AY 25 indoor frames are exposed; no new holdout claim. Native pixels/PTS verified against prior caches and exact source hashes; frame-local original floor/scale/perspective/uniform/appearance cues, no unsupported court or motion context. No truth supplied to role score, no changed thresholds, no detector/model training/GPU or new footage acquisition. Prediction caches written before matching. Unmatched boxes are FP against published player references, not independently adjudicated role categories.
+
+| Camera | Policy | TP | FP | FN | Recall | Precision |
+|---|---|---:|---:|---:|---:|---:|
+| Outdoor | Specialist baseline | 239 | 139 | 11 | 95.6% | 63.23% |
+| Outdoor | Existing role classifier | 213 | 68 | 37 | 85.2% | 75.80% |
+| Indoor | Specialist baseline | 222 | 244 | 28 | 88.8% | 47.64% |
+| Indoor | Existing role classifier | 222 | 177 | 28 | 88.8% | 55.64% |
+
+Gate required >=98% baseline TP retention and >=10pp precision gain per camera. Outdoor precision +12.57pp but loses 26 true players, only 89.12% TP retention; indoor removes 67 FP with unchanged 222 TP but only +8.00pp precision and still below combined product targets. No promotion, no threshold sweep. A genuine camera-aware role detector requires evidence from independent game-specific role labels; geometry/role rejection cannot fix absent proposals. Indoor filtering only is interesting, but not a validated policy. 10 unit tests passed; 24.96s CPU replay, zero detector forwards. First technical preflight failed on invalid Observation source label before any scoring or predictions; kept first prereg, corrected source to yolox, new output directory and added adapter test. No scoring criteria changed. No private assets or model parameters committed.
