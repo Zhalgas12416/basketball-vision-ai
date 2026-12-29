@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Basketball Vision AI · Film room</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171b;color:#f5f4ed;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:22px 4vw 44px}
+header,.bar,nav a,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.bar{justify-content:space-between}
+header{padding-bottom:14px;border-bottom:1px solid #384446}header strong{font-size:18px}
+i{display:inline-block;width:16px;height:16px;background:#ff9954;border-radius:50%;margin-right:9px}
+em,.tag{font:700 12px/1.5 system-ui;letter-spacing:1.6px;text-transform:uppercase;color:#9ce1c8}
+h1,h2{margin:6px 0;line-height:1.15;letter-spacing:-.035em}h1{font-size:clamp(26px,3vw,40px)}
+h2{font-size:27px}p{margin:7px 0 16px;color:#c4d0d0}section{margin-top:23px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(235px,24%);gap:18px}
+video{display:block;width:100%;aspect-ratio:16/9;background:#060909;border-radius:10px}
+nav,.cards article,.scroll{border:1px solid #364346;border-radius:10px;background:#182226}
+nav{display:flex;flex-direction:column;overflow:hidden}nav strong{padding:12px 16px}
+#list{flex:1;overflow:auto;max-height:420px}nav a{padding:8px 16px;color:#e7eceb;text-decoration:none;border-top:1px solid #344042}
+nav a,table,#position{font-variant-numeric:tabular-nums}nav a span{margin-left:auto;font-size:13px}nav b{color:#99b1b6}
+nav a[aria-current=true],nav a[aria-current=true] b{background:#ffac6c;color:#171f23}
+.tools{margin-top:12px;gap:7px}button{border:1px solid #465458;border-radius:6px;padding:8px 12px;color:inherit;background:#243035;font-weight:600;cursor:pointer}
+button:hover,nav a:hover{border-color:#9ce1c8;color:#9ce1c8}button:disabled{opacity:.5;cursor:default}
+#position{margin-right:auto}.warn{color:#ffbb89}#err{color:#ffb3aa}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0}
+article{padding:16px}article b{display:block;font-size:28px;color:#9ce1c8}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:15px;white-space:nowrap}
+td,th{padding:11px 14px;border-bottom:1px solid #354044;text-align:right}th:first-child{text-align:left}
+thead,small,footer,article{color:#b2c5c9}small{margin-left:6px}footer{margin-top:16px;font-size:14px}
+@media(max-width:800px){.grid,.cards{grid-template-columns:1fr}#list{max-height:146px;flex:auto}nav strong{padding:6px 12px}}
+</style></head><body><main>
+<header><strong><i></i>Basketball Vision AI</strong><em>Local demo &nbsp; / &nbsp; Human review only</em></header>
+<section><div class="bar"><h1>Shot review</h1><strong class="warn">Automatic event benchmark unvalidated</strong></div>
+<p>12 proposals from one five-minute development interval. A clip can show a duplicate, a non-shot or an uncertain outcome. No points or player credits are assigned.</p>
+<div class="grid"><div>
+<video controls muted playsinline preload="metadata" aria-label="Selected silent shot proposal"></video>
+<div id="err" role="alert" hidden>Clip unavailable. Stop review and rebuild the local viewer to verify the files.</div>
+<div class="tools"><strong id="position" aria-live="polite"></strong>
+<button id="back">← Previous</button><button id="cue">Replay cue</button><button id="speed">0.5× speed</button><button id="next">Next →</button></div>
+<footer>Silent · 1080p · 30 fps &nbsp; / &nbsp; Arrow keys switch proposals. Replay starts one second before the evidence marker, which may differ from release time.</footer>
+</div><nav aria-label="Proposals"><strong>Source time · duration</strong><div id="list">{{links}}</div></nav></div>
+</section>
+<section><em>Separate evaluation &nbsp; / &nbsp; Game 4</em><h2>Ball localization on annotation-guided crops</h2>
+<p>These trials started with 640 × 640 crops around labeled targets. They do not measure full-game detection or the shot proposals above. Game 4 was withheld from fitting but repeatedly inspected during development.</p>
+<div class="cards">
+<article>AM · Positive crops hit<b>184 / 489</b>37.63% recall at fixed 0.35</article>
+<article>AM · Correct predictions<b>184 / 227</b>81.06% precision · 43 false positives</article>
+<article>AM · Partial balls hit<b>0 / 29</b>All partially visible targets missed</article>
+</div>
+<div class="scroll"><table><thead><tr><th>Trial</th><th>Correct / positives</th><th>Correct / predictions</th><th>False positives</th><th>Partial hits</th><th>Background alarms</th></tr></thead><tbody>{{rows}}</tbody></table></div>
+<p>Quarter weighting recovered six more targets than full weighting but added 16 false positives. Neither recovered a partial ball. The quarter trial missed its 200-hit and four-partial targets. No model was adopted.</p>
+<footer>One top prediction per crop · confidence ≥ 0.35 · box IoU ≥ 0.50. The 489 positives include 460 visible and 29 partial balls. Precision includes 20 verified background crops. Incorrect locations count as misses and false positives. The separate 18 additional positives and four unconfirmed absences are excluded. AJ used a different sampling schedule. AL and AM used matched batches.</footer>
+</section></main>
+<script>
+const get=id=>document.getElementById(id), video=document.querySelector('video');
+const links=Array.from(document.querySelectorAll('nav a'));
+let index=0;
+function select(i){
+ if(i<0||i>=links.length)return;
+ index=i;
+ links.forEach((link,k)=>link.setAttribute('aria-current',String(k===i)));
+ get('position').textContent='Proposal '+(i+1)+' / '+links.length;
+ get('back').disabled=i===0;
+ get('next').disabled=i===links.length-1;
+ get('cue').disabled=true;
+ get('err').hidden=true;
+ video.pause();video.src=links[i].href;video.load();
+ links[i].scrollIntoView({block:'nearest'});
+}
+video.onloadedmetadata=()=>{get('cue').disabled=false;video.playbackRate=video.defaultPlaybackRate};
+video.onerror=()=>{get('err').hidden=false;get('cue').disabled=true};
+links.forEach((a,i)=>a.onclick=e=>{e.preventDefault();select(i)});
+get('back').onclick=()=>select(index-1);
+get('next').onclick=()=>select(index+1);
+get('cue').onclick=()=>{video.currentTime=Math.max(0,Number(links[index].dataset.mark)-1);video.play()};
+get('speed').onclick=()=>{
+ const speed=video.defaultPlaybackRate===1?0.5:1;
+ video.defaultPlaybackRate=video.playbackRate=speed;
+ get('speed').textContent=speed===1?'0.5× speed':'1× speed';
+};
+document.addEventListener('keydown',e=>{
+ if(e.target===video||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(e.key==='ArrowLeft')select(index-1);
+ if(e.key==='ArrowRight')select(index+1);
+});
+select(0);
+</script></body></html>
