@@ -60,7 +60,7 @@ def test_positive_only_score_and_missing():
 
 
 def test_paired_arm_exact_call_count_and_cleanup(monkeypatch):
-    import sys
+    from evaluation import c2aq
     from types import SimpleNamespace
     lifecycle=[]
     class Backend:
@@ -70,7 +70,7 @@ def test_paired_arm_exact_call_count_and_cleanup(monkeypatch):
             self.n+=1
             return raw()
         def close(self):lifecycle.append(("close",self.n))
-    monkeypatch.setitem(sys.modules,"evaluation.c2aq",SimpleNamespace(_Backend=Backend))
+    monkeypatch.setattr(c2aq,"_Backend",Backend)
     monkeypatch.setattr(a,"frames",lambda pins:iter((n,n,"pin",None) for n in a.IDS))
     monkeypatch.setattr(a,"candidates",lambda bgr:iter((offset,None) for offset in a.GRID))
     deps=SimpleNamespace(torch=SimpleNamespace(cuda=SimpleNamespace(max_memory_reserved=lambda:0)))
@@ -80,7 +80,7 @@ def test_paired_arm_exact_call_count_and_cleanup(monkeypatch):
 
 
 def test_cleanup_after_backend_error(monkeypatch):
-    import sys
+    from evaluation import c2aq
     from types import SimpleNamespace
     lifecycle=[]
     class Backend:
@@ -88,7 +88,7 @@ def test_cleanup_after_backend_error(monkeypatch):
         def start(self):lifecycle.append("start")
         def decode(self,tile):raise RuntimeError("failure")
         def close(self):lifecycle.append("close")
-    monkeypatch.setitem(sys.modules,"evaluation.c2aq",SimpleNamespace(_Backend=Backend))
+    monkeypatch.setattr(c2aq,"_Backend",Backend)
     monkeypatch.setattr(a,"frames",lambda pins:iter([(a.IDS[0],0,"pin",None)]))
     monkeypatch.setattr(a,"candidates",lambda bgr:iter((offset,None) for offset in a.GRID))
     with pytest.raises(RuntimeError):a.run_arm("AL-complete",None,{})
